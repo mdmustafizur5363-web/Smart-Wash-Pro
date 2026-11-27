@@ -110,3 +110,24 @@ app.include_router(hardware_router)
 
 
 register_exception_handlers(app)
+
+
+# Smart Wash Pro Touchscreen Integration
+from pathlib import Path
+from fastapi.staticfiles import StaticFiles
+
+TOUCHSCREEN_DIST = (
+    Path(__file__).resolve().parents[2]
+    / "touchscreen"
+    / "dist"
+)
+
+if (TOUCHSCREEN_DIST / "index.html").is_file():
+    app.mount(
+        "/touchscreen",
+        StaticFiles(
+            directory=str(TOUCHSCREEN_DIST),
+            html=True,
+        ),
+        name="touchscreen",
+    )

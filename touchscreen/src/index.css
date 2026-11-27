@@ -1,0 +1,48 @@
+:root {
+  font-family: Inter, system-ui, Arial, sans-serif;
+  color: #f2f6fc;
+  background: #0c1422;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  width: 100%;
+  min-height: 100%;
+}
+
+body {
+  overscroll-behavior: none;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:focus-visible {
+  outline: 3px solid #53d6c0;
+  outline-offset: 3px;
+}
+
+/* Dedicated touchscreen kiosk */
+html,
+body,
+#root,
+#root * {
+  cursor: none !important;
+  -webkit-tap-highlight-color: transparent;
+}

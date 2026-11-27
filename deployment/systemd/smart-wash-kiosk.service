@@ -1,0 +1,34 @@
+[Unit]
+Description=Smart Wash Pro Touchscreen Kiosk
+Wants=dbus.socket systemd-logind.service
+After=systemd-user-sessions.service dbus.socket systemd-logind.service smart-wash-pro.service
+Conflicts=getty@tty2.service
+After=getty@tty2.service
+ConditionPathExists=/dev/tty2
+
+[Service]
+Type=simple
+User=admin
+WorkingDirectory=/home/admin/projects/smart-wash-pro
+
+PAMName=smart-wash-kiosk
+Environment=XDG_SESSION_TYPE=wayland
+Environment=LIBSEAT_BACKEND=logind
+
+TTYPath=/dev/tty2
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty-fail
+UtmpIdentifier=tty2
+UtmpMode=user
+
+ExecStart=/usr/bin/dbus-run-session -- /usr/bin/cage -- /usr/bin/chromium --ozone-platform=wayland --kiosk --no-first-run --no-default-browser-check --user-data-dir=/home/admin/.config/smart-wash-kiosk http://127.0.0.1:8080/touchscreen/
+
+ExecStartPost=+/bin/sh -c 'exec chvt 2'
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
