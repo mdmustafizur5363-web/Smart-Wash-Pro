@@ -19,6 +19,7 @@ def test_default_readings():
     assert readings.turbidity_value == 0.0
     assert readings.door_closed is False
     assert readings.leakage_detected is False
+    assert readings.door_locked is False
 
 
 def test_update_readings():
@@ -33,6 +34,7 @@ def test_update_readings():
         turbidity_value=0.35,
         door_closed=True,
         leakage_detected=True,
+        door_locked=True,
     )
 
     assert updated.weight_kg == 4.5
@@ -42,6 +44,7 @@ def test_update_readings():
     assert updated.turbidity_value == 0.35
     assert updated.door_closed is True
     assert updated.leakage_detected is True
+    assert updated.door_locked is True
 
     assert before == SensorReadings()
     assert sensors.read() == updated
@@ -64,6 +67,8 @@ def test_update_readings():
         ("turbidity_value", 1.1),
         ("turbidity_value", float("inf")),
         ("door_closed", 1),
+        ("door_locked", 1),
+        ("door_locked", "true"),
         ("leakage_detected", "false"),
     ],
 )
@@ -108,3 +113,21 @@ def test_readings_are_immutable():
 
     with pytest.raises(FrozenInstanceError):
         sensors.read().weight_kg = 5.0
+
+
+def test_invalid_lock_update_does_not_apply_other_readings():
+    sensors = VirtualSensorEngine()
+    before = sensors.update(door_closed=True, door_locked=True, spin_speed_rpm=100)
+    with pytest.raises(ValueError, match="door_locked"):
+        sensors.update(door_closed=False, door_locked=None, spin_speed_rpm=0)
+
+    assert sensors.read() is before
+
+
+def test_sensor_reset_clears_independent_door_and_lock_readings():
+    sensors = VirtualSensorEngine()
+    sensors.update(door_closed=True, door_locked=True)
+    readings = sensors.reset()
+
+    assert not readings.door_closed
+    assert not readings.door_locked

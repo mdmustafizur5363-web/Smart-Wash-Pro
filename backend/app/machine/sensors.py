@@ -10,6 +10,7 @@ class SensorReadings:
     turbidity_value: float = 0.0
     door_closed: bool = False
     leakage_detected: bool = False
+    door_locked: bool = False
 
     def __post_init__(self):
         limits = {
@@ -39,7 +40,7 @@ class SensorReadings:
                 "spin_speed_rpm must be an integer"
             )
 
-        for name in ("door_closed", "leakage_detected"):
+        for name in ("door_closed", "leakage_detected", "door_locked"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(
                     f"{name} must be a boolean"
