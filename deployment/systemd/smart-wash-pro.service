@@ -1,0 +1,29 @@
+[Unit]
+Description=Smart Wash Pro Backend API
+After=network.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=admin
+WorkingDirectory=/home/admin/projects/smart-wash-pro
+
+Environment=PYTHONUNBUFFERED=1
+Environment=HARDWARE_MODE=simulation
+
+ExecStart=/home/admin/projects/smart-wash-pro/.venv/bin/python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8080
+
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+NoNewPrivileges=true
+PrivateTmp=true
+UMask=0077
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
