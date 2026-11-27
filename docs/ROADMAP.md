@@ -1,0 +1,25 @@
+# Development Roadmap
+
+- [ ] Phase 01 - Project Foundation
+- [ ] Phase 02 - Core Backend and Touchscreen UI
+- [ ] Phase 03 - ESP32 and Sensor Integration
+- [ ] Phase 04 - Bengali and English Voice Assistant
+- [ ] Phase 05 - AI Vision and Garment Recognition
+- [ ] Phase 06 - Smart Wardrobe Database
+- [ ] Phase 07 - Intelligent Wash Decision Engine
+- [ ] Phase 08 - VISION FLT-90 Integration
+- [ ] Phase 09 - Automatic Dosing System
+- [ ] Phase 10 - Android Mobile Application
+- [ ] Phase 11 - Analytics and Maintenance
+- [ ] Phase 12 - Optimization and Final Testing
+
+## Development Rules
+
+1. Complete one sub-phase at a time.
+2. Test every implemented feature.
+3. Fix errors before starting the next phase.
+4. Document hardware and software changes.
+5. Commit verified development milestones.
+6. Obtain approval before advancing phases.
+7. Use simulated hardware before real integration.
+8. Preserve all original safety protections.

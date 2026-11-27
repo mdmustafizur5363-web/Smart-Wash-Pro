@@ -1,0 +1,70 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node.js
+node_modules/
+dist/
+build/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# Database and user data
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+data/
+storage/
+uploads/
+backups/
+
+# AI models and datasets
+models/
+datasets/
+*.pt
+*.pth
+*.onnx
+*.gguf
+*.safetensors
+*.tflite
+
+# Logs
+logs/
+*.log
+
+# ESP32
+.pio/
+sdkconfig.old
+
+# Android
+.gradle/
+local.properties
+*.jks
+*.keystore
+*.apk
+*.aab
+
+# IDE
+.vscode/
+.idea/
+
+# OS files
+.DS_Store
+Thumbs.db
