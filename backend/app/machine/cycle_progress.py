@@ -103,6 +103,7 @@ class EstimateInputs:
     heat_available: bool
     speed_change_available: bool
     safe_to_estimate: bool
+    fixed_fill_target_percent: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,7 +238,7 @@ def _normal_estimate(
 
     status = inputs.status
     load = assess_load(status.readings)
-    fill_target = TARGET_LEVELS[load.category]
+    fill_target = inputs.fixed_fill_target_percent or TARGET_LEVELS[load.category]
     current_target = fill_target
     if status.stage in _FILL_STAGES and (
         inputs.water_state != WaterState.FILLED or readings.water >= status.water_target_percent

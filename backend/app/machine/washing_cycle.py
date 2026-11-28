@@ -5,7 +5,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from backend.app.machine.fault_injection import FaultEffects, FaultScenario, VirtualResource
-from backend.app.machine.heating import HeatingState, WaterHeatingEngine
+from backend.app.machine.heating import MIN_HEATING_WATER_PERCENT, HeatingState, WaterHeatingEngine
 from backend.app.machine.load_detection import assess_load
 from backend.app.machine.motor import (
     MOTOR_RAMP_TIMEOUT_SECONDS,
@@ -37,7 +37,7 @@ from backend.app.machine.sensors import (
 from backend.app.machine.state_machine import WashingMachineStateMachine
 from backend.app.machine.states import MachineEvent, MachineState
 from backend.app.machine.wash_program import AMBIENT_TEMPERATURE_C, WashingProgram
-from backend.app.machine.water_management import WaterManagementEngine, WaterState
+from backend.app.machine.water_management import WaterManagementEngine, WaterState, validate_custom_fill_target
 
 
 if TYPE_CHECKING:
@@ -180,6 +180,7 @@ class WashingCycleEngine:
         self._heater = WaterHeatingEngine(self._sensors)
         self._motor = MotorSimulationEngine(self._sensors)
         self._program = WashingProgram()
+        self._fixed_fill_target_percent: float | None = None
         self._stage = CycleStage.IDLE
         self._fault: CycleFault | None = None
         self._elapsed_seconds = 0
@@ -262,6 +263,7 @@ class WashingCycleEngine:
             EstimateInputs(
                 status=status,
                 program=self._program,
+                fixed_fill_target_percent=self._fixed_fill_target_percent,
                 water_state=self._water.state,
                 water_elapsed=self._water.elapsed_seconds,
                 heater_state=self._heater.state,
@@ -406,7 +408,7 @@ class WashingCycleEngine:
             return self.status
         return status
 
-    def start(self, program: WashingProgram) -> CycleStatus:
+    def start(self, program: WashingProgram, *, fixed_fill_target_percent: float | None = None) -> CycleStatus:
         if self._machine.state != MachineState.IDLE:
             raise RuntimeError("Reset the cycle before starting a new program")
         if type(program) is not WashingProgram:
@@ -423,7 +425,16 @@ class WashingCycleEngine:
         if not readings.door_closed or not readings.door_locked:
             raise ValueError("Door closure and independent lock confirmation are required")
 
+        if fixed_fill_target_percent is not None:
+            fixed_fill_target_percent = validate_custom_fill_target(fixed_fill_target_percent)
+            minimum = program.min_agitation_water_percent
+            if program.target_temperature_c is not None:
+                minimum = max(minimum, MIN_HEATING_WATER_PERCENT)
+            if fixed_fill_target_percent < minimum:
+                raise ValueError("Fill target is below the program's safe water requirement")
+
         self._program = program
+        self._fixed_fill_target_percent = fixed_fill_target_percent
         self._machine.dispatch(MachineEvent.START)
         if self._check_interlocks():
             self._motor.tick()
@@ -673,7 +684,7 @@ class WashingCycleEngine:
             return
 
         if stage in _FILL_STAGES:
-            self._water.start_fill()
+            self._water.start_fill(target_percent=self._fixed_fill_target_percent)
         elif stage in _DRAIN_STAGES:
             self._water.start_drain()
         elif stage == CycleStage.WASH_HEAT:
@@ -718,7 +729,7 @@ class WashingCycleEngine:
             self._water.state == WaterState.FILLED
             and self._sensors.read().water_level_percent < self._water.target_level
         ):
-            self._water.start_fill()
+            self._water.start_fill(target_percent=self._fixed_fill_target_percent)
 
     def _tick_fill(self, flow_available: bool) -> None:
         self._rearm_fill_if_needed()

@@ -1,6 +1,10 @@
 """Exercise the simulation boundary without physical hardware or wall-clock cycles."""
 
 import asyncio
+import json
+import sqlite3
+from contextlib import closing
+from dataclasses import replace
 from functools import partial
 from itertools import groupby
 from uuid import uuid4
@@ -14,19 +18,20 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from backend.app import main
 from backend.app.core.database import configure_sqlite
 from backend.app.core.exceptions import AppError
-from backend.app.machine.fault_injection import FaultScenario, SensorFaultEvent
+from backend.app.machine.fault_injection import FaultScenario, ResourceFaultEvent, SensorFaultEvent, VirtualResource
 from backend.app.machine.load_detection import assess_load
 from backend.app.machine.sensors import FeedbackMode, SensorChannel, SensorReadings, VirtualSensorEngine
 from backend.app.machine.states import MachineState
+from backend.app.machine.wash_program import MAX_CYCLE_TIMEOUT_SECONDS, CustomWashSnapshot, WashingProgram
 from backend.app.machine.washing_cycle import ControlPhase, CycleCommand, CycleStage, WashingCycleEngine
 from backend.app.services import simulation_lifecycle
 from backend.app.services.simulation import (
-    PROGRAMS, ControlCommand, SelectProgram, SetLoad, SetupAction, SimulationRuntime,
+    PROGRAMS, ConfigureCustom, ControlCommand, SelectProgram, SetLoad, SetupAction, SimulationRuntime,
 )
 from backend.app.services.simulation_lifecycle import launch_simulation
 from backend.app.wash_sessions.domain import EventKind, SessionEvent, SessionIdentity, SessionStatus, utc_now
 from backend.app.wash_sessions.models import initialize_session_schema
-from backend.app.wash_sessions.repository import WashingSessionRepository, WriteResult
+from backend.app.wash_sessions.repository import SessionConflict, WashingSessionRepository, WriteResult
 from backend.app.wash_sessions.worker import SessionPersistenceWorker
 
 
@@ -683,3 +688,375 @@ def test_presets_complete_with_consistent_measured_readings_and_durable_results(
     assert session["terminal_at_utc"]
     assert session["rinses_completed"] == program.rinse_count
     assert session["identity"]["program"]["target_temperature_c"] == program.target_temperature_c
+
+
+CUSTOM_FIELDS = {
+    "target_temperature_c": 35,
+    "wash_duration_seconds": 4,
+    "wash_speed_rpm": 55,
+    "rinse_count": 2,
+    "spin_speed_rpm": 300,
+    "spin_duration_seconds": 4,
+    "manual_fill_target_percent": 28.5,
+}
+
+
+def configure_custom(client, **fields):
+    return accept(client, "configure_custom", **{**CUSTOM_FIELDS, **fields})
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("target_temperature_c", 24.9), ("target_temperature_c", 90.1), ("target_temperature_c", True),
+    ("wash_duration_seconds", 0), ("wash_duration_seconds", 3601), ("wash_duration_seconds", 4.5),
+    ("wash_speed_rpm", 0), ("wash_speed_rpm", 121), ("wash_speed_rpm", "55"),
+    ("rinse_count", -1), ("rinse_count", 6), ("rinse_count", False),
+    ("spin_speed_rpm", 0), ("spin_speed_rpm", 1201),
+    ("spin_duration_seconds", 0), ("spin_duration_seconds", 3601),
+    ("manual_fill_target_percent", 19.9), ("manual_fill_target_percent", 65.1),
+])
+def test_custom_validation_rejects_unsafe_or_invalid_settings(client, field, value):
+    configure_custom(client)
+    original = status(client)
+    result = post(client, "configure_custom", **{**CUSTOM_FIELDS, field: value})
+    assert result.status_code == 422
+    assert result.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert any(detail["location"][-1] == field for detail in result.json()["error"]["details"])
+    assert status(client)["selected_program"] == original["selected_program"]
+    assert status(client)["command_revision"] == original["command_revision"]
+
+
+def test_custom_bounds_and_weight_validation_do_not_bypass_start(client):
+    limits = client.get(PATH + "/custom-wash/limits").json()
+    assert limits["manual_fill_target_percent"] == [20, 65]
+    assert limits["target_temperature_c"] == [25, 90]
+    configure_custom(client, target_temperature_c=90, wash_duration_seconds=3600,
+                     spin_duration_seconds=3600, wash_speed_rpm=120, spin_speed_rpm=1200,
+                     rinse_count=5, manual_fill_target_percent=20)
+    assert status(client)["selected_program"]["program"]["cycle_timeout_seconds"] > 7200
+    for weight, reason in ((0, "LOAD_EMPTY"), (10, "LOAD_OVERLOAD")):
+        accept(client, "set_load", weight_kg=weight)
+        blocked = status(client)
+        assert blocked["start_blocker"]["code"] == reason
+        assert blocked["recommended_fill_target_percent"] is None
+        assert blocked["cycle"]["readings"]["door_locked"] is False
+        assert post(client, "start").status_code == 409
+        assert status(client)["session_id"] is None
+    assert client.get(PATH + "/history").json()["items"] == []
+
+
+@pytest.mark.parametrize("manual,temperature,expected_fill", [(28.5, 35, 28.5), (None, None, 50)])
+def test_custom_fill_drives_all_rinses_eta_and_completed_history(client, manual, temperature, expected_fill):
+    configure_custom(client, manual_fill_target_percent=manual, target_temperature_c=temperature)
+    accept(client, "set_load", weight_kg=5)
+    ready_status = status(client)
+    assert ready_status["recommended_fill_target_percent"] == 50
+    assert ready_status["cycle"]["readings"]["door_closed"]
+    assert ready_status["cycle"]["readings"]["door_locked"]
+
+    accept(client, "start")
+    initial = status(client)
+    assert initial["cycle"]["water_target_percent"] == expected_fill
+    estimate = initial["progress"]["estimated_remaining_cycle_seconds"]
+    assert estimate is not None
+    assert post(client, "configure_custom", **{**CUSTOM_FIELDS, "spin_speed_rpm": 420}).status_code == 409
+    assert post(client, "set_load", weight_kg=7).status_code == 409
+
+    runtime = client.app.state.simulation.runtime
+    samples = [initial]
+    for _ in range(300):
+        client.portal.call(runtime.tick)
+        current = status(client)
+        samples.append(current)
+        assert current["cycle"]["fault"] is None
+        if current["cycle"]["state"] == "completed":
+            break
+        assert current["cycle"]["readings"]["door_locked"]
+    else:
+        pytest.fail("Custom wash did not complete within 300 simulated ticks")
+
+    def frames(stage):
+        return [item["cycle"] for item in samples if item["cycle"]["stage"] == stage]
+
+    assert all(frame["water_target_percent"] == expected_fill
+               for stage in ("wash_fill", "rinse_fill") for frame in frames(stage))
+    assert {frame["current_rinse_number"] for frame in frames("rinse_fill")} == {1, 2}
+    assert all(frame["readings"]["water_level_percent"] == expected_fill
+               for frame in frames("rinse_agitate"))
+    assert bool(frames("wash_heat")) == (temperature is not None)
+    assert max(frame["readings"]["water_temperature_c"] for frame in frames("wash_agitate")) == (temperature or 25)
+    assert max(frame["readings"]["spin_speed_rpm"] for frame in frames("spin")) == 300
+    assert all(frame["readings"]["water_level_percent"] == 0 for frame in frames("spin"))
+    assert current["cycle"]["elapsed_seconds"] == estimate
+    assert current["cycle"]["readings"]["door_locked"] is False
+    assert current["progress"]["overall_progress_percent"] == 100
+
+    history_flush(client)
+    session_id = current["session_id"]
+    session = client.get(PATH + "/history/" + session_id).json()
+    assert session["status"] == "completed"
+    assert session["identity"]["program"]["spin_speed_rpm"] == 300
+    assert session["identity"]["custom_wash"] == {
+        "version": 1, "resolved_fill_target_percent": expected_fill, "manual_fill_target_percent": manual,
+    }
+
+    async def stored_payload():
+        async with main.engine.connect() as conn:
+            payload = await conn.scalar(text(
+                "SELECT payload FROM washing_session_events WHERE session_id = :key ORDER BY revision LIMIT 1"
+            ), {"key": session_id})
+        return json.loads(payload)
+
+    # The prior release can still read the unchanged program/event representation.
+    payload = client.portal.call(stored_payload)
+    assert "custom_wash" not in payload["identity"]
+    legacy = SessionEvent.from_dict(payload)
+    assert legacy.identity.program.spin_speed_rpm == 300
+    assert legacy.identity.custom_wash is None
+    assert legacy.identity.schema_version == 1
+    repo = client.app.state.simulation.history
+    recorded = client.portal.call(repo.list_events, runtime.snapshot.session_id)
+    original = recorded[0].event
+    assert client.portal.call(repo.record, original) == WriteResult.DUPLICATE
+    different = replace(original, identity=replace(original.identity, custom_wash=CustomWashSnapshot(35, 35)))
+    with pytest.raises(SessionConflict, match="cannot change"):
+        client.portal.call(repo.record, different)
+
+
+def test_custom_pause_resume_cancel_keeps_the_original_persisted_snapshot(app_setup):
+    with TestClient(app_setup, **LOCAL) as client:
+        configure_custom(client, manual_fill_target_percent=65, target_temperature_c=None)
+        accept(client, "set_load", weight_kg=3)
+        accept(client, "start")
+        step(client, lambda s: s["cycle"]["stage"] == "wash_agitate" and s["cycle"]["readings"]["spin_speed_rpm"] > 0)
+        accept(client, "pause")
+        paused = step(client, lambda s: s["cycle"]["state"] == "paused")
+        assert paused["cycle"]["readings"]["spin_speed_rpm"] == 0
+        assert paused["cycle"]["readings"]["door_locked"]
+        assert post(client, "configure_custom", **CUSTOM_FIELDS).status_code == 409
+        accept(client, "resume")
+        step(client, lambda s: s["cycle"]["readings"]["spin_speed_rpm"] > 0)
+        accept(client, "cancel")
+        cancelled = step(client, lambda s: s["cycle"]["state"] == "cancelled")
+        assert cancelled["cycle"]["readings"]["water_level_percent"] == 0
+        assert cancelled["cycle"]["readings"]["spin_speed_rpm"] == 0
+        assert cancelled["cycle"]["readings"]["door_locked"] is False
+        history_flush(client)
+        session_id = cancelled["session_id"]
+        accept(client, "reset")
+        configure_custom(client, manual_fill_target_percent=20, spin_speed_rpm=101)
+
+    with TestClient(app_setup, **LOCAL) as reopened:
+        assert status(reopened)["cycle"]["state"] == "idle"
+        session = reopened.get(PATH + "/history/" + session_id).json()
+        assert session["status"] == "cancelled"
+        assert session["identity"]["custom_wash"]["manual_fill_target_percent"] == 65
+        assert session["identity"]["program"]["spin_speed_rpm"] == 300
+
+
+@pytest.mark.asyncio
+async def test_custom_start_requires_independent_lock_and_safe_water():
+    sensors = VirtualSensorEngine()
+    sensors.update(door_closed=True)
+    worker = SessionPersistenceWorker(AcknowledgingWriter())
+    runtime = SimulationRuntime(worker, sensors=sensors)
+    try:
+        snapshot = runtime.snapshot
+        await runtime.execute(ConfigureCustom(
+            action=SetupAction.CONFIGURE_CUSTOM, generation=snapshot.generation, revision=snapshot.revision,
+            command_id=uuid4(), **CUSTOM_FIELDS,
+        ))
+        snapshot = runtime.snapshot
+        await runtime.execute(SetLoad(action=SetupAction.SET_LOAD, weight_kg=5, generation=snapshot.generation,
+                                      revision=snapshot.revision, command_id=uuid4()))
+        with pytest.raises(AppError, match="lock is not confirmed"):
+            await runtime.execute(control(runtime, CycleCommand.START))
+        assert runtime.snapshot.session_id is None
+    finally:
+        await runtime.shutdown()
+        await worker.close()
+
+    sensors.update(door_locked=True)
+    cycle = WashingCycleEngine(sensors)
+    with pytest.raises(ValueError, match="safe water requirement"):
+        cycle.start(WashingProgram(min_agitation_water_percent=30), fixed_fill_target_percent=20)
+    assert cycle.status.state == MachineState.IDLE
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("target_temperature_c", float("nan")), ("manual_fill_target_percent", float("inf")),
+    ("wash_duration_seconds", True), ("spin_duration_seconds", False),
+    ("spin_speed_rpm", 100.5), ("cycle_timeout_seconds", 43_200),
+])
+def test_custom_rejects_nonfinite_values_and_client_deadlines(client, field, value):
+    draft = body(status(client), "configure_custom", **{**CUSTOM_FIELDS, field: value})
+    response = client.post(PATH + "/commands", content=json.dumps(draft),
+                           headers={"Content-Type": "application/json"})
+    assert response.status_code == 422, response.text
+    assert any(item["location"][-1] == field for item in response.json()["error"]["details"])
+    assert status(client)["selected_program"] is None
+
+
+@pytest.mark.parametrize("maximum", [False, True], ids=["all-minimum", "all-maximum-heavy-load"])
+def test_custom_joint_boundaries_reach_safe_completion(client, maximum):
+    settings = {
+        "target_temperature_c": 90 if maximum else 25,
+        "wash_duration_seconds": 3600 if maximum else 1,
+        "wash_speed_rpm": 120 if maximum else 1,
+        "rinse_count": 5 if maximum else 0,
+        "spin_speed_rpm": 1200 if maximum else 1,
+        "spin_duration_seconds": 3600 if maximum else 1,
+        "manual_fill_target_percent": 65 if maximum else 20,
+    }
+    weight = 9 if maximum else 0.01
+    configure_custom(client, **settings)
+    accept(client, "set_load", weight_kg=weight)
+    accept(client, "start")
+    running = client.app.state.simulation
+    runtime = running.runtime
+    initial = runtime.snapshot
+    deadline = initial.selected_program.program.cycle_timeout_seconds
+    estimate = initial.progress.estimated_remaining_cycle_seconds
+    assert estimate is not None
+    assert 0 < estimate < deadline <= MAX_CYCLE_TIMEOUT_SECONDS
+    assert initial.cycle.remaining_cycle_seconds == deadline
+
+    async def run_to_end():
+        wash_ticks = spin_ticks = rinse_fills = 0
+        seen_fill_numbers = set()
+        peak_water = peak_temperature = peak_rpm = 0
+        for _ in range(deadline):
+            current = (await runtime.tick()).cycle
+            assert current.fault is None
+            peak_water = max(peak_water, current.readings.water_level_percent)
+            peak_temperature = max(peak_temperature, current.readings.water_temperature_c)
+            peak_rpm = max(peak_rpm, current.readings.spin_speed_rpm)
+            assert len(current.outputs.active_operations) <= 1
+            if current.state == MachineState.COMPLETED:
+                break
+            assert current.readings.door_locked
+            assert current.remaining_cycle_seconds + current.elapsed_seconds == deadline
+            if current.stage in (CycleStage.WASH_FILL, CycleStage.RINSE_FILL):
+                assert current.water_target_percent == settings["manual_fill_target_percent"]
+            if current.stage == CycleStage.RINSE_FILL:
+                seen_fill_numbers.add(current.current_rinse_number)
+                rinse_fills += 1
+            if current.stage == CycleStage.WASH_AGITATE:
+                assert current.readings.water_level_percent == settings["manual_fill_target_percent"]
+                wash_ticks += current.readings.spin_speed_rpm == settings["wash_speed_rpm"]
+            if current.stage == CycleStage.SPIN:
+                assert current.readings.water_level_percent == 0
+                spin_ticks += current.readings.spin_speed_rpm == settings["spin_speed_rpm"]
+            if current.elapsed_seconds % 100 == 0:
+                await asyncio.wait_for(running.worker.wait_idle(), timeout=5)
+        else:
+            pytest.fail("Joint boundary program exceeded its safety deadline")
+        assert current.elapsed_seconds == estimate
+        assert wash_ticks == settings["wash_duration_seconds"]
+        assert spin_ticks == settings["spin_duration_seconds"]
+        assert seen_fill_numbers == set(range(1, settings["rinse_count"] + 1))
+        assert bool(rinse_fills) == maximum
+        assert peak_water == settings["manual_fill_target_percent"]
+        assert peak_rpm == settings["spin_speed_rpm"]
+        assert peak_temperature == settings["target_temperature_c"]
+        assert current.rinses_completed == settings["rinse_count"]
+        assert current.readings.water_level_percent == current.readings.spin_speed_rpm == 0
+        assert current.readings.water_temperature_c <= initial.selected_program.program.max_unlock_temperature_c
+        assert not current.readings.door_locked
+        await asyncio.wait_for(running.worker.wait_idle(), timeout=5)
+        return runtime.snapshot.session_id
+
+    session_id = client.portal.call(run_to_end)
+    persisted = client.get(f"{PATH}/history/{session_id}").json()
+    assert persisted["status"] == "completed"
+    assert persisted["identity"]["load"]["weight_kg"] == weight
+    assert persisted["identity"]["custom_wash"]["resolved_fill_target_percent"] == settings["manual_fill_target_percent"]
+
+
+def test_backend_rejects_start_bound_to_reviewed_setup_after_program_changes(client):
+    configure_custom(client)
+    accept(client, "set_load", weight_kg=5)
+    reviewed = status(client)
+    request = body(reviewed, "start")
+    configure_custom(client, spin_speed_rpm=1200)
+    stale = client.post(PATH + "/commands", json=request)
+    assert stale.status_code == 409
+    assert stale.json()["error"]["code"] == "STALE_SNAPSHOT"
+    assert status(client)["cycle"]["state"] == "idle"
+    assert status(client)["session_id"] is None
+
+
+@pytest.mark.parametrize(("event", "fault"), [
+    (ResourceFaultEvent(1, VirtualResource.FLOW), "fill_timeout"),
+    (ResourceFaultEvent(1, VirtualResource.HEAT), "heating_timeout"),
+    (ResourceFaultEvent(1, VirtualResource.MOTION), "motor_ramp_timeout"),
+    (ResourceFaultEvent(43, VirtualResource.FLOW), "drain_timeout"),
+    (SensorFaultEvent(5, SensorChannel.DOOR_LOCKED, FeedbackMode.LIVE, value=False), "door_unlocked"),
+    (SensorFaultEvent(2, SensorChannel.WATER_LEVEL, FeedbackMode.LIVE, value=81), "water_overflow"),
+])
+def test_custom_faults_latch_with_outputs_off_and_persisted(app_setup, monkeypatch, event, fault):
+    def custom_runtime(worker):
+        sensors = VirtualSensorEngine()
+        sensors.update(door_closed=True, door_locked=True)
+        cycle = WashingCycleEngine(sensors, fault_scenario=FaultScenario((event,)))
+        return SimulationRuntime(worker, controller=cycle, sensors=sensors)
+
+    monkeypatch.setattr(main, "launch_simulation", partial(launch_simulation, auto_tick=False, make_runtime=custom_runtime))
+    with TestClient(app_setup, **LOCAL) as client:
+        configure_custom(client, manual_fill_target_percent=20, target_temperature_c=90)
+        accept(client, "set_load", weight_kg=9)
+        accept(client, "start")
+        faulted = step(client, lambda current: current["cycle"]["state"] == "fault", maximum=75)
+        assert not any(faulted["cycle"]["outputs"].values())
+        assert faulted["cycle"]["fault"]["code"] == fault
+        assert faulted["safety"]["first_fault"]["code"] == fault
+        assert faulted["progress"]["estimated_remaining_cycle_seconds"] is None
+        assert "start" not in faulted["allowed_commands"]
+        assert post(client, "configure_custom", **CUSTOM_FIELDS).status_code == 409
+        history_flush(client)
+        stored = client.get(f"{PATH}/history/{faulted['session_id']}").json()
+        assert stored["status"] == "faulted"
+        assert stored["fault"]["code"] == fault
+        assert stored["identity"]["custom_wash"]["resolved_fill_target_percent"] == 20
+
+
+def test_history_events_read_first_custom_write_consistently(client):
+    configure_custom(client)
+    accept(client, "set_load", weight_kg=5)
+    accept(client, "start")
+    history_flush(client)
+    runtime = client.app.state.simulation.runtime
+    repository = client.app.state.simulation.history
+    session_id = runtime.snapshot.session_id
+    key = str(session_id)
+    path = main.engine.url.database
+    tables = ("washing_sessions", "washing_session_events", "washing_session_custom_wash")
+
+    # Hold one already validated write and commit it just as the event query begins.
+    with closing(sqlite3.connect(path)) as db, db:
+        saved = {table: db.execute(f"SELECT * FROM {table} WHERE session_id = ?", (key,)).fetchall()
+                 for table in tables}
+        for table in reversed(tables):
+            db.execute(f"DELETE FROM {table} WHERE session_id = ?", (key,))
+
+    committed = False
+
+    def commit_on_event_query(_connection, _cursor, statement, _parameters, _context, _executemany):
+        nonlocal committed
+        if committed or "FROM washing_session_events" not in statement:
+            return
+        committed = True
+        with closing(sqlite3.connect(path)) as writer, writer:
+            writer.execute("PRAGMA foreign_keys = ON")
+            for table in tables:
+                for row in saved[table]:
+                    placeholders = ", ".join("?" for _ in row)
+                    writer.execute(f"INSERT INTO {table} VALUES ({placeholders})", row)
+
+    event.listen(main.engine.sync_engine, "before_cursor_execute", commit_on_event_query)
+    try:
+        records = client.portal.call(repository.list_events, session_id)
+    finally:
+        event.remove(main.engine.sync_engine, "before_cursor_execute", commit_on_event_query)
+    assert committed
+    assert len(records) == 1
+    assert records[0].event.identity.custom_wash == CustomWashSnapshot(28.5, 28.5)

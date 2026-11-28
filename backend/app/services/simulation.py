@@ -4,6 +4,7 @@ import asyncio
 from collections import OrderedDict
 from dataclasses import dataclass
 from enum import StrEnum
+from math import ceil
 from types import MappingProxyType
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
@@ -12,16 +13,25 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from backend.app.core.exceptions import AppError
 from backend.app.machine.cycle_progress import CycleProgress
+from backend.app.machine.heating import HEATING_TIMEOUT_SECONDS, MAX_HEATING_TARGET_C, OVERHEAT_C
 from backend.app.machine.load_detection import LoadAssessment, LoadCategory, assess_load
+from backend.app.machine.motor import MAX_MOTOR_SPEED_RPM, MOTOR_RAMP_TIMEOUT_SECONDS, MOTOR_STOP_TIMEOUT_SECONDS
 from backend.app.machine.safety import SafetyStatus
 from backend.app.machine.sensors import VirtualSensorEngine
 from backend.app.machine.states import MachineState
-from backend.app.machine.wash_program import WashingProgram
+from backend.app.machine.wash_program import (
+    AMBIENT_TEMPERATURE_C, MAX_AGITATION_SPEED_RPM, MAX_RINSE_COUNT,
+    MAX_STAGE_DURATION_SECONDS, CustomWashSnapshot, WashingProgram,
+)
 from backend.app.machine.washing_cycle import (
     CANCEL_SHUTDOWN_TIMEOUT_SECONDS,
+    COOLING_RATE_C_PER_SECOND,
     CycleCommand,
     CycleStatus,
     WashingCycleEngine,
+)
+from backend.app.machine.water_management import (
+    DRAIN_TIMEOUT, FILL_TIMEOUT, MAX_CUSTOM_FILL_PERCENT, MIN_CUSTOM_FILL_PERCENT, resolve_fill_target,
 )
 from backend.app.wash_sessions.recorder import RecordedWashingCycle
 from backend.app.wash_sessions.worker import SessionPersistenceWorker
@@ -32,6 +42,7 @@ class ProgramOption:
     id: str
     name: str
     program: WashingProgram
+    manual_fill_target_percent: float | None = None
 
 
 PROGRAMS = MappingProxyType({
@@ -53,6 +64,7 @@ PROGRAMS = MappingProxyType({
 class SetupAction(StrEnum):
     SELECT_PROGRAM = "select_program"
     SET_LOAD = "set_load"
+    CONFIGURE_CUSTOM = "configure_custom"
 
 
 class CommandRequest(BaseModel):
@@ -73,6 +85,50 @@ class SetLoad(CommandRequest):
     weight_kg: Annotated[float, Field(strict=True, ge=0, le=20, allow_inf_nan=False)]
 
 
+CUSTOM_WASH_LIMITS = MappingProxyType({
+    "target_temperature_c": (AMBIENT_TEMPERATURE_C, MAX_HEATING_TARGET_C),
+    "wash_duration_seconds": (1, MAX_STAGE_DURATION_SECONDS),
+    "wash_speed_rpm": (1, MAX_AGITATION_SPEED_RPM),
+    "rinse_count": (0, MAX_RINSE_COUNT),
+    "spin_speed_rpm": (1, MAX_MOTOR_SPEED_RPM),
+    "spin_duration_seconds": (1, MAX_STAGE_DURATION_SECONDS),
+    "manual_fill_target_percent": (MIN_CUSTOM_FILL_PERCENT, MAX_CUSTOM_FILL_PERCENT),
+})
+
+
+class ConfigureCustom(CommandRequest):
+    action: Literal[SetupAction.CONFIGURE_CUSTOM]
+    target_temperature_c: Annotated[
+        float, Field(strict=True, ge=AMBIENT_TEMPERATURE_C, le=MAX_HEATING_TARGET_C),
+    ] | None
+    wash_duration_seconds: Annotated[int, Field(strict=True, ge=1, le=MAX_STAGE_DURATION_SECONDS)]
+    wash_speed_rpm: Annotated[int, Field(strict=True, ge=1, le=MAX_AGITATION_SPEED_RPM)]
+    rinse_count: Annotated[int, Field(strict=True, ge=0, le=MAX_RINSE_COUNT)]
+    spin_speed_rpm: Annotated[int, Field(strict=True, ge=1, le=MAX_MOTOR_SPEED_RPM)]
+    spin_duration_seconds: Annotated[int, Field(strict=True, ge=1, le=MAX_STAGE_DURATION_SECONDS)]
+    manual_fill_target_percent: Annotated[
+        float, Field(strict=True, ge=MIN_CUSTOM_FILL_PERCENT, le=MAX_CUSTOM_FILL_PERCENT),
+    ] | None
+
+    def program_option(self) -> ProgramOption:
+        defaults = WashingProgram()
+        water = (1 + self.rinse_count) * (FILL_TIMEOUT + DRAIN_TIMEOUT)
+        motor = (2 + self.rinse_count) * (MOTOR_RAMP_TIMEOUT_SECONDS + MOTOR_STOP_TIMEOUT_SECONDS)
+        cooldown = ceil((OVERHEAT_C - defaults.max_unlock_temperature_c) / COOLING_RATE_C_PER_SECOND) + 1
+        operating_time = self.wash_duration_seconds + self.rinse_count * defaults.rinse_duration_seconds + self.spin_duration_seconds
+        heating = HEATING_TIMEOUT_SECONDS if self.target_temperature_c is not None else 0
+        program = WashingProgram(
+            target_temperature_c=self.target_temperature_c,
+            wash_duration_seconds=self.wash_duration_seconds,
+            wash_speed_rpm=self.wash_speed_rpm,
+            rinse_count=self.rinse_count,
+            spin_speed_rpm=self.spin_speed_rpm,
+            spin_duration_seconds=self.spin_duration_seconds,
+            cycle_timeout_seconds=max(defaults.cycle_timeout_seconds, operating_time + water + motor + heating + cooldown),
+        )
+        return ProgramOption("custom", "Custom Wash", program, self.manual_fill_target_percent)
+
+
 class ControlCommand(CommandRequest):
     action: Literal[
         CycleCommand.START, CycleCommand.PAUSE, CycleCommand.RESUME,
@@ -81,7 +137,7 @@ class ControlCommand(CommandRequest):
 
 
 SimulationCommand = Annotated[
-    SelectProgram | SetLoad | ControlCommand, Field(discriminator="action"),
+    SelectProgram | SetLoad | ConfigureCustom | ControlCommand, Field(discriminator="action"),
 ]
 
 
@@ -106,6 +162,7 @@ class SimulationSnapshot:
     progress: CycleProgress
     safety: SafetyStatus
     start_blocker: StartBlocker | None
+    recommended_fill_target_percent: float | None
     mode: Literal["simulation"] = "simulation"
     hardware_connected: Literal[False] = False
 
@@ -186,7 +243,7 @@ class SimulationRuntime:
         available: list[SetupAction | CycleCommand] = []
         if self._accepting:
             if cycle.state == MachineState.IDLE:
-                available.extend((SetupAction.SELECT_PROGRAM, SetupAction.SET_LOAD))
+                available.extend((SetupAction.SELECT_PROGRAM, SetupAction.SET_LOAD, SetupAction.CONFIGURE_CUSTOM))
             available.extend(
                 command for command in cycle.allowed_commands
                 if (command != CycleCommand.START or start_blocker is None)
@@ -196,6 +253,7 @@ class SimulationRuntime:
             self._generation, self._revision, self._command_revision, self._accepting,
             self._selected, self._load_confirmed, load, tuple(available), self._cycle.session_id,
             cycle, self._cycle.progress, safety, start_blocker,
+            resolve_fill_target(load) if self._load_confirmed and load.load_accepted else None,
         )
 
     def _publish(self, *, command: bool = False) -> SimulationSnapshot:
@@ -248,6 +306,8 @@ class SimulationRuntime:
             if option is None:
                 raise AppError("PROGRAM_NOT_FOUND", "Unknown washing program", 404)
             self._selected = option
+        elif isinstance(request, ConfigureCustom):
+            self._selected = request.program_option()
         elif isinstance(request, SetLoad):
             readings = self._sensors.update(weight_kg=request.weight_kg)
             self._load_confirmed = readings.weight_kg == request.weight_kg
@@ -263,8 +323,13 @@ class SimulationRuntime:
             }
             try:
                 if request.action == CycleCommand.START:
-                    assert status.selected_program is not None
-                    self._cycle.start(status.selected_program.program)
+                    option = status.selected_program
+                    assert option is not None
+                    custom = None
+                    if option.id == "custom":
+                        manual = option.manual_fill_target_percent
+                        custom = CustomWashSnapshot(resolve_fill_target(status.load, manual), manual)
+                    self._cycle.start(option.program, custom_wash=custom)
                 else:
                     handlers[request.action]()
                     if request.action == CycleCommand.RESET:

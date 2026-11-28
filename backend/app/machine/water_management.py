@@ -2,6 +2,7 @@ from enum import StrEnum
 
 from backend.app.machine.sensors import SensorReadings, VirtualSensorEngine
 from backend.app.machine.load_detection import (
+    LoadAssessment,
     LoadCategory,
     assess_load,
 )
@@ -36,6 +37,23 @@ TARGET_LEVELS = {
     LoadCategory.MEDIUM: 50.0,
     LoadCategory.HEAVY: 65.0,
 }
+
+
+# Custom simulation targets stay within the existing maximum preset fill.
+MIN_CUSTOM_FILL_PERCENT = 20.0
+MAX_CUSTOM_FILL_PERCENT = max(TARGET_LEVELS.values())
+
+
+def validate_custom_fill_target(target_percent: float) -> float:
+    if type(target_percent) not in (int, float) or not MIN_CUSTOM_FILL_PERCENT <= target_percent <= MAX_CUSTOM_FILL_PERCENT:
+        raise ValueError(f"Manual fill target must be between {MIN_CUSTOM_FILL_PERCENT:g} and {MAX_CUSTOM_FILL_PERCENT:g}%")
+    return float(target_percent)
+
+
+def resolve_fill_target(load: LoadAssessment, target_percent: float | None = None) -> float:
+    if not load.load_accepted:
+        raise ValueError("Invalid laundry load")
+    return TARGET_LEVELS[load.category] if target_percent is None else validate_custom_fill_target(target_percent)
 
 
 class WaterManagementEngine:
@@ -114,7 +132,7 @@ class WaterManagementEngine:
         self._state = WaterState.FAULT
         return self._state
 
-    def start_fill(self) -> WaterState:
+    def start_fill(self, *, target_percent: float | None = None) -> WaterState:
         self._check_available()
 
         readings = self._sensors.read()
@@ -122,12 +140,7 @@ class WaterManagementEngine:
         if fault is not None:
             return self._set_fault(fault)
 
-        load = assess_load(readings)
-
-        if not load.load_accepted:
-            raise ValueError("Invalid laundry load")
-
-        self._target_level = TARGET_LEVELS[load.category]
+        self._target_level = resolve_fill_target(assess_load(readings), target_percent)
         self._elapsed_seconds = 0
 
         if readings.water_level_percent >= self._target_level:

@@ -1,14 +1,62 @@
 export const simulationPath = '/api/v1/simulation'
 
-export type Action = 'select_program' | 'set_load' | 'start' | 'pause' | 'resume' | 'cancel' | 'reset'
+export type Action = 'select_program' | 'set_load' | 'configure_custom' | 'start' | 'pause' | 'resume' | 'cancel' | 'reset'
 export type Intent =
   | { action: 'select_program'; program_id: string }
   | { action: 'set_load'; weight_kg: number }
-  | { action: Exclude<Action, 'select_program' | 'set_load'> }
+  | ({ action: 'configure_custom' } & CustomWashConfig)
+  | { action: Exclude<Action, 'select_program' | 'set_load' | 'configure_custom'> }
+
+export interface CustomWashConfig {
+  target_temperature_c: number | null
+  wash_duration_seconds: number
+  wash_speed_rpm: number
+  rinse_count: number
+  spin_speed_rpm: number
+  spin_duration_seconds: number
+  manual_fill_target_percent: number | null
+}
+
+type CustomWashField = keyof CustomWashConfig
+export type CustomWashDraft = Record<CustomWashField, string>
+export type CustomWashLimits = Record<CustomWashField, [number, number]>
+
+export const customWashLabels: Record<CustomWashField, string> = {
+  target_temperature_c: 'Wash temperature (°C)',
+  wash_duration_seconds: 'Wash duration (seconds)',
+  wash_speed_rpm: 'Wash agitation (RPM)',
+  rinse_count: 'Rinse count',
+  spin_speed_rpm: 'Spin speed (RPM)',
+  spin_duration_seconds: 'Spin duration (seconds)',
+  manual_fill_target_percent: 'Manual fill target (%)',
+}
+
+export function validateCustomWashDraft(
+  draft: CustomWashDraft, limits: CustomWashLimits, cold: boolean, automaticFill: boolean,
+): { config: CustomWashConfig } | { error: string } {
+  const values: Partial<Record<CustomWashField, number | null>> = {}
+  for (const field of Object.keys(customWashLabels) as CustomWashField[]) {
+    if ((field === 'target_temperature_c' && cold) || (field === 'manual_fill_target_percent' && automaticFill)) {
+      values[field] = null
+      continue
+    }
+    const [min, max] = limits[field]
+    const value = Number(draft[field])
+    const integer = field !== 'target_temperature_c' && field !== 'manual_fill_target_percent'
+    if (!draft[field].trim() || !Number.isFinite(value) || value < min || value > max
+        || (integer && !Number.isInteger(value))) {
+      const precision = integer ? 'a whole number' : 'a number'
+      return { error: customWashLabels[field] + ' must be ' + precision + ' from ' + min + ' to ' + max + '.' }
+    }
+    values[field] = value
+  }
+  return { config: values as CustomWashConfig }
+}
 
 export interface Program {
   id: string
   name: string
+  manual_fill_target_percent?: number | null
   program: {
     target_temperature_c: number | null
     spin_speed_rpm: number
@@ -16,6 +64,7 @@ export interface Program {
     rinse_speed_rpm: number
     rinse_count: number
     wash_duration_seconds: number
+    spin_duration_seconds: number
   }
 }
 
@@ -40,6 +89,7 @@ export interface SimulationSnapshot {
   command_revision: number
   accepting_commands: boolean
   start_blocker?: { code: string; message: string } | null
+  recommended_fill_target_percent: number | null
   mode: 'simulation'
   hardware_connected: false
   selected_program: Program | null
@@ -98,6 +148,11 @@ export interface Session {
     session_id: string
     started_at_utc: string
     program: Program['program']
+    custom_wash?: {
+      version: number
+      resolved_fill_target_percent: number
+      manual_fill_target_percent: number | null
+    }
     load: SimulationSnapshot['load']
   }
   status: string
@@ -171,6 +226,14 @@ export function planWashReview(snapshot: SimulationSnapshot | null, draft: strin
   return snapshot.allowed_commands.includes('start')
     ? { kind: 'ready' }
     : { kind: 'blocked', message: startUnavailable(snapshot) }
+}
+
+export function matchesWashReview(reviewed: SimulationSnapshot, current: SimulationSnapshot | null): boolean {
+  return current !== null && reviewed.generation === current.generation
+    && reviewed.command_revision === current.command_revision
+    && reviewed.load_confirmed === current.load_confirmed
+    && reviewed.load.weight_kg === current.load.weight_kg
+    && reviewed.recommended_fill_target_percent === current.recommended_fill_target_percent
 }
 
 export function cycleReadingTargets(snapshot: Pick<SimulationSnapshot, 'cycle' | 'selected_program'>) {

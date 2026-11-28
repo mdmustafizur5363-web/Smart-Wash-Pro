@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import './App.css'
+import { CustomWashSetup } from './CustomWashSetup'
 import { useLiveDashboard } from './hooks/useLiveDashboard'
-import { cycleReadingTargets, parseWeightDraft, planWashReview, requestJson, simulationPath, startUnavailable } from './simulationApi'
+import { cycleReadingTargets, matchesWashReview, parseWeightDraft, planWashReview, requestJson, simulationPath, startUnavailable } from './simulationApi'
 import type {
-  Action, HistoryPage, PersistenceHealth, Program, Session, SimulationSnapshot,
+  Action, CustomWashLimits, HistoryPage, PersistenceHealth, Program, Session, SimulationSnapshot,
 } from './simulationApi'
 
-type Screen = 'home' | 'programs' | 'confirm' | 'cycle' | 'history' | 'session' | 'diagnostics'
+type Screen = 'home' | 'programs' | 'custom' | 'confirm' | 'cycle' | 'history' | 'session' | 'diagnostics'
 type Live = ReturnType<typeof useLiveDashboard>
 
 const terminal = ['completed', 'cancelled', 'fault']
@@ -111,7 +112,7 @@ function Home({ snapshot, navigate }: { snapshot: SimulationSnapshot | null; nav
   )
 }
 
-function ProgramSetup({ live, review }: { live: Live; review: () => void }) {
+function ProgramSetup({ live, review, openCustom }: { live: Live; review: (snapshot: SimulationSnapshot) => void; openCustom: () => void }) {
   const programs = useResource<Program[]>(simulationPath + '/programs', live.connection === 'online')
   const [weight, setWeight] = useState(String(live.snapshot?.load_confirmed ? live.snapshot.load.weight_kg : 3))
   const [feedback, setFeedback] = useState<string | null>(null)
@@ -128,13 +129,13 @@ function ProgramSetup({ live, review }: { live: Live; review: () => void }) {
 
   async function openReview() {
     setFeedback(null)
-    if (plan.kind === 'ready') {
-      review()
+    if (plan.kind === 'ready' && live.snapshot) {
+      review(live.snapshot)
     } else if (plan.kind === 'confirm_load') {
       const observed = await live.send({ action: 'set_load', weight_kg: plan.weight_kg })
       if (!observed) return
       const assessed = planWashReview(observed, weight)
-      if (assessed.kind === 'ready') review()
+      if (assessed.kind === 'ready') review(observed)
       else setFeedback(assessed.kind === 'blocked' ? assessed.message : 'The displayed load was not confirmed. Try again.')
     }
   }
@@ -168,6 +169,11 @@ function ProgramSetup({ live, review }: { live: Live; review: () => void }) {
                 {' · '}{option.program.spin_speed_rpm} RPM · {option.program.rinse_count} rinses</span>
             </button>
           ))}
+          <button className="choice" disabled={!can(live, 'configure_custom')} aria-pressed={selected?.id === 'custom'}
+            onClick={openCustom}>
+            <strong>Custom Wash</strong>
+            <span>Configure wash, spin and fill targets</span>
+          </button>
         </div>
       </section>
       <section className="panel load-panel">
@@ -185,6 +191,11 @@ function ProgramSetup({ live, review }: { live: Live; review: () => void }) {
         </form>
         <div className="load-result" aria-live="polite">
           {applied && <Tag>{label(live.snapshot?.load.category ?? '')} · {number} kg</Tag>}
+          {selected?.id === 'custom' && <div className="custom-water-summary">
+            {selected.manual_fill_target_percent == null ? 'Automatic fill selected' : 'Configured manual fill ' + selected.manual_fill_target_percent + '%'}
+            {applied && live.snapshot?.recommended_fill_target_percent != null
+              && <div>Automatic recommendation {live.snapshot.recommended_fill_target_percent}%</div>}
+          </div>}
           <div>{feedback ?? (plan.kind === 'blocked' ? plan.message
             : plan.kind === 'confirm_load' ? 'Review validates the displayed load. You confirm Start on the next screen.' : null)}</div>
         </div>
@@ -195,24 +206,36 @@ function ProgramSetup({ live, review }: { live: Live; review: () => void }) {
   )
 }
 
-function ProgramConfirmation({ live, start, back }: { live: Live; start: () => void; back: () => void }) {
-  const snapshot = live.snapshot
-  const option = snapshot?.selected_program
+function ProgramConfirmation({ live, reviewed, start, back }: {
+  live: Live; reviewed: SimulationSnapshot; start: () => void; back: () => void
+}) {
+  const snapshot = reviewed
+  const option = snapshot.selected_program
+  const changed = !matchesWashReview(reviewed, live.snapshot)
+  const startAllowed = !changed && can(live, 'start')
+  const unavailable = changed ? 'Setup changed. Return to setup and review before starting.'
+    : startUnavailable(live.connection === 'online' ? live.snapshot : null)
   return (
-    <section className="panel confirmation">
+    <section className={option?.id === 'custom' ? 'panel confirmation custom-confirmation' : 'panel confirmation'}>
       <div><h2>Confirm wash</h2><p className="muted">{option?.name ?? 'Choose a program'}</p></div>
-      <div className="metrics two">
+      <div className={option?.id === 'custom' ? 'metrics three' : 'metrics two'}>
         <Metric name="Laundry">{snapshot?.load_confirmed ? snapshot.load.weight_kg + ' kg' : 'Unconfirmed'}</Metric>
         <Metric name="Wash temperature target">{!option ? '—' : option.program.target_temperature_c === null ? 'Unheated' : option.program.target_temperature_c + ' °C'}</Metric>
         <Metric name="Rinses">{option?.program.rinse_count ?? '—'}</Metric>
         <Metric name="Door lock">{snapshot?.cycle.readings.door_locked ? 'Confirmed' : 'Unconfirmed'}</Metric>
+        {option?.id === 'custom' && <>
+          <Metric name="Wash">{option.program.wash_duration_seconds} s · {option.program.wash_speed_rpm} RPM</Metric>
+          <Metric name="Spin target">{option.program.spin_speed_rpm} RPM · {option.program.spin_duration_seconds} s</Metric>
+          <Metric name="Wash and rinse fill target">
+            {option.manual_fill_target_percent != null ? 'Manual ' + option.manual_fill_target_percent + '%'
+              : snapshot?.recommended_fill_target_percent != null ? 'Automatic ' + snapshot.recommended_fill_target_percent + '%' : 'Unavailable'}
+          </Metric>
+        </>}
       </div>
-      {!live.pending && !can(live, 'start') && <p className="alert" role="status">
-        {startUnavailable(live.connection === 'online' ? snapshot : null)}
-      </p>}
+      {!live.pending && !startAllowed && <p className="alert" role="status">{unavailable}</p>}
       <div className="actions">
         <button onClick={back}>Edit setup</button>
-        <button className="primary" disabled={!can(live, 'start')} onClick={start}>Start wash</button>
+        <button className="primary" disabled={!startAllowed} onClick={() => { if (startAllowed) start() }}>Start wash</button>
       </div>
     </section>
   )
@@ -349,7 +372,14 @@ function SessionDetail({ live, id }: { live: Live; id: string }) {
         <div className="metrics three">
           <Metric name="Started">{dateTime(session.identity.started_at_utc)}</Metric>
           <Metric name={session.recovered_at_utc ? 'Recovered' : 'Ended'}>{dateTime(session.recovered_at_utc ?? session.terminal_at_utc)}</Metric>
-          <Metric name="Program">{session.identity.program.target_temperature_c == null ? 'Unheated' : session.identity.program.target_temperature_c + ' °C'} · {session.identity.program.spin_speed_rpm} RPM</Metric>
+          <Metric name={session.identity.custom_wash ? "Custom Wash" : "Program"}>{session.identity.program.target_temperature_c == null ? 'Unheated' : session.identity.program.target_temperature_c + ' °C'} · {session.identity.program.spin_speed_rpm} RPM</Metric>
+          {session.identity.custom_wash && <>
+            <Metric name="Configured wash">{session.identity.program.wash_duration_seconds} s · {session.identity.program.wash_speed_rpm} RPM</Metric>
+            <Metric name="Configured spin">{session.identity.program.spin_duration_seconds} s · {session.identity.program.spin_speed_rpm} RPM</Metric>
+            <Metric name="Wash and rinse fill target">
+              {session.identity.custom_wash.manual_fill_target_percent == null ? 'Automatic' : 'Manual'} {session.identity.custom_wash.resolved_fill_target_percent}%
+            </Metric>
+          </>}
           <Metric name="Load">{session.identity.load.weight_kg} kg · {label(session.identity.load.category)}</Metric>
           <Metric name="Rinses">{session.rinses_completed} / {session.identity.program.rinse_count}</Metric>
           <Metric name="Last stage">{label(session.stage)}</Metric>
@@ -400,7 +430,12 @@ function Diagnostics({ live }: { live: Live }) {
 function App() {
   const live = useLiveDashboard()
   const [screen, setScreen] = useState<Screen>('home')
+  const [reviewed, setReviewed] = useState<SimulationSnapshot | null>(null)
   const [sessionId, setSessionId] = useState<string | null>(null)
+  const customLimits = useResource<CustomWashLimits>(
+    screen === 'custom' ? simulationPath + '/custom-wash/limits' : null,
+    live.connection === 'online',
+  )
 
   function navigate(next: Screen) {
     live.clearNotice()
@@ -420,16 +455,29 @@ function App() {
       </header>
       <main className="main-screen">
         {screen !== 'home' && <nav aria-label="Kiosk navigation">
-          <button onClick={() => navigate(screen === 'session' ? 'history' : screen === 'confirm' ? 'programs' : 'home')}>
-            ← {screen === 'session' ? 'History' : screen === 'confirm' ? 'Setup' : 'Home'}
+          <button onClick={() => navigate(screen === 'session' ? 'history' : screen === 'confirm' || screen === 'custom' ? 'programs' : 'home')}>
+            ← {screen === 'session' ? 'History' : screen === 'confirm' || screen === 'custom' ? 'Setup' : 'Home'}
           </button>
           {screen !== 'cycle' && live.snapshot?.cycle.state !== 'idle' && live.snapshot
             && <button onClick={() => navigate('cycle')}>Current wash</button>}
         </nav>}
         {live.notice && <p className="alert notice" role="status">{live.notice}</p>}
         {screen === 'home' && <Home snapshot={live.snapshot} navigate={navigate} />}
-        {screen === 'programs' && <ProgramSetup live={live} review={() => navigate('confirm')} />}
-        {screen === 'confirm' && <ProgramConfirmation live={live} back={() => navigate('programs')}
+        {screen === 'programs' && <ProgramSetup live={live} review={(snapshot) => {
+          setReviewed(snapshot)
+          navigate('confirm')
+        }} openCustom={() => navigate('custom')} />}
+        {screen === 'custom' && <CustomWashSetup
+          selected={live.snapshot?.selected_program ?? null}
+          limits={customLimits?.data ?? null} limitError={customLimits?.error}
+          allowed={can(live, 'configure_custom')} recommendation={live.snapshot?.recommended_fill_target_percent ?? null}
+          save={async (config) => {
+            const saved = await live.send({ action: 'configure_custom', ...config })
+            if (saved?.selected_program?.id !== 'custom') return false
+            navigate('programs')
+            return true
+          }} />}
+        {screen === 'confirm' && reviewed && <ProgramConfirmation live={live} reviewed={reviewed} back={() => navigate('programs')}
           start={() => void live.send({ action: 'start' }).then((accepted) => accepted && navigate('cycle'))} />}
         {screen === 'cycle' && <CycleDashboard live={live} setup={() => navigate('programs')} />}
         {screen === 'history' && <History live={live} open={(id) => { setSessionId(id); navigate('session') }} />}

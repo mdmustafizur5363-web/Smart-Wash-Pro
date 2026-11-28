@@ -156,3 +156,22 @@ dialog p { margin: 10px 0 18px; color: #c7d7e5; }
   .history-row > span:not(.tag) { display: none; }
   .app-header h1 { font-size: 20px; }
 }
+
+.custom-confirmation { gap: 8px; padding-block: 12px; }
+.custom-form fieldset { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
+.custom-legend { color: #f2f6fc; font-size: 21px; font-weight: 700; padding: 0 0 7px; }
+.custom-panel { gap: 6px; padding: 8px 14px; }
+.custom-field { display: grid; gap: 2px; }
+.custom-field > label, .custom-field > span { color: var(--muted); font-size: 13px; }
+.custom-field input { min-width: 0; }
+.custom-stepper { grid-template-columns: 48px minmax(0, 1fr) 48px auto; }
+.water-mode, .custom-actions { display: flex; align-items: center; gap: 8px; }
+.water-mode button[aria-pressed='true'], .custom-field button[aria-pressed='true'] {
+  border-color: var(--teal); background: #16423f;
+}
+.custom-actions { justify-content: space-between; }
+.custom-actions .primary { flex-shrink: 0; }
+.custom-water-summary { font-size: 13px; margin-top: 5px; }
+@media (max-width: 470px) {
+  .custom-actions { align-items: stretch; flex-direction: column; }
+}

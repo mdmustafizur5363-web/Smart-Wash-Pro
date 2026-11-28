@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 
 const modulePath = process.env.SIMULATION_TEST_MODULE
 if (!modulePath) throw new Error('Set SIMULATION_TEST_MODULE to the compiled API module')
-const { CommandChannel, HttpError, commandObservation, cycleReadingTargets, planWashReview, readSnapshot, shouldPublish } = await import(pathToFileURL(modulePath).href)
+const { CommandChannel, HttpError, commandObservation, cycleReadingTargets, matchesWashReview, planWashReview, readSnapshot, shouldPublish, validateCustomWashDraft } = await import(pathToFileURL(modulePath).href)
 
 const current = { generation: 'run-a', revision: 23 }
 const intent = { action: 'start' }
@@ -234,4 +234,54 @@ test('a cold-wash program does not present ambient measured temperature as a set
   const cold = { ...snapshot.selected_program.program, target_temperature_c: null }
   assert.equal(cycleReadingTargets({ ...snapshot, selected_program: { program: cold } }).temperature,
     'Cold wash · No heat target')
+})
+
+
+const customLimits = {
+  target_temperature_c: [25, 90], wash_duration_seconds: [1, 3600], wash_speed_rpm: [1, 120],
+  rinse_count: [0, 5], spin_speed_rpm: [1, 1200], spin_duration_seconds: [1, 3600],
+  manual_fill_target_percent: [20, 65],
+}
+const customDraft = {
+  target_temperature_c: '35', wash_duration_seconds: '4', wash_speed_rpm: '55', rinse_count: '2',
+  spin_speed_rpm: '300', spin_duration_seconds: '4', manual_fill_target_percent: '28.5',
+}
+
+test('Custom Wash sends explicit cold and automatic fill choices without a stale draft target', () => {
+  const { config } = validateCustomWashDraft(customDraft, customLimits, true, true)
+  assert.equal(config.target_temperature_c, null)
+  assert.equal(config.manual_fill_target_percent, null)
+  assert.equal(config.rinse_count, 2)
+  const manual = validateCustomWashDraft(customDraft, customLimits, false, false).config
+  assert.equal(manual.manual_fill_target_percent, 28.5)
+  assert.equal(manual.target_temperature_c, 35)
+})
+
+test('Custom Wash identifies the invalid field and uses limits supplied by the backend', () => {
+  for (const [field, value, label] of [
+    ['manual_fill_target_percent', '18', 'Manual fill target'],
+    ['spin_speed_rpm', '1201', 'Spin speed'],
+    ['wash_speed_rpm', 'NaN', 'Wash agitation'],
+    ['rinse_count', '2.5', 'Rinse count'],
+    ['wash_duration_seconds', '', 'Wash duration'],
+  ]) {
+    assert.match(validateCustomWashDraft({ ...customDraft, [field]: value }, customLimits, false, false).error,
+      new RegExp(label))
+  }
+  const tighter = { ...customLimits, target_temperature_c: [25, 30] }
+  assert.match(validateCustomWashDraft(customDraft, tighter, false, false).error, /25 to 30/)
+})
+
+
+test('Start review survives harmless ticks and requires another review after setup changes', () => {
+  const reviewed = {
+    generation: 'run-a', revision: 25, command_revision: 23, load_confirmed: true,
+    load: { weight_kg: 5 }, recommended_fill_target_percent: 50,
+  }
+  assert.equal(matchesWashReview(reviewed, { ...reviewed, revision: 26 }), true)
+  assert.equal(matchesWashReview(reviewed, { ...reviewed, revision: 26, command_revision: 26 }), false)
+  assert.equal(matchesWashReview(reviewed, { ...reviewed, generation: 'run-b' }), false)
+  assert.equal(matchesWashReview(reviewed, { ...reviewed, load_confirmed: false }), false)
+  assert.equal(matchesWashReview(reviewed, { ...reviewed, load: { weight_kg: 6 } }), false)
+  assert.equal(matchesWashReview(reviewed, null), false)
 })

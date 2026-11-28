@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from backend.app.machine.heating import MAX_HEATING_TARGET_C
 from backend.app.machine.motor import MAX_MOTOR_SPEED_RPM
-from backend.app.machine.water_management import TARGET_LEVELS
+from backend.app.machine.water_management import TARGET_LEVELS, validate_custom_fill_target
 
 
 AMBIENT_TEMPERATURE_C = 25.0
@@ -68,3 +68,19 @@ class WashingProgram:
             raise ValueError(
                 f"target_temperature_c must be above 0 and at most {MAX_HEATING_TARGET_C} C"
             )
+
+
+@dataclass(frozen=True, slots=True)
+class CustomWashSnapshot:
+    resolved_fill_target_percent: float
+    manual_fill_target_percent: float | None = None
+    version: int = 1
+
+    def __post_init__(self) -> None:
+        if type(self.version) is not int or self.version != 1:
+            raise ValueError("Unsupported custom wash snapshot version")
+        validate_custom_fill_target(self.resolved_fill_target_percent)
+        if self.manual_fill_target_percent is not None:
+            validate_custom_fill_target(self.manual_fill_target_percent)
+            if self.manual_fill_target_percent != self.resolved_fill_target_percent:
+                raise ValueError("Manual and resolved fill targets must agree")

@@ -9,7 +9,9 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.exc import SQLAlchemyError
 
 from backend.app.core.exceptions import AppError
-from backend.app.services.simulation import CommandReceipt, PROGRAMS, ProgramOption, SimulationCommand
+from backend.app.services.simulation import (
+    CUSTOM_WASH_LIMITS, CommandReceipt, PROGRAMS, ProgramOption, SimulationCommand,
+)
 from backend.app.services.simulation_lifecycle import RunningSimulation
 from backend.app.wash_sessions.domain import MAX_SQLITE_INTEGER, SessionStatus
 from backend.app.wash_sessions.repository import MAX_PAGE_SIZE
@@ -51,6 +53,11 @@ Runtime = Annotated[RunningSimulation, Depends(running_simulation)]
 @router.get("/programs")
 async def programs() -> tuple[ProgramOption, ...]:
     return tuple(PROGRAMS.values())
+
+
+@router.get("/custom-wash/limits")
+async def custom_wash_limits() -> dict[str, tuple[float, float]]:
+    return dict(CUSTOM_WASH_LIMITS)
 
 
 @router.get("/status")

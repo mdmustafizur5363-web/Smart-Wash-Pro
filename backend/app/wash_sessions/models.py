@@ -6,6 +6,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Enum,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -16,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.types import TypeDecorator
 
+from backend.app.machine.water_management import MAX_CUSTOM_FILL_PERCENT, MIN_CUSTOM_FILL_PERCENT
 from backend.app.wash_sessions.domain import MAX_SQLITE_INTEGER, SessionStatus, utc_timestamp
 
 
@@ -93,6 +95,28 @@ class WashingSessionEventRow(SessionBase):
     applied: Mapped[bool] = mapped_column(
         Boolean(create_constraint=True, name="ck_washing_event_applied"), nullable=False,
     )
+
+
+class CustomWashRow(SessionBase):
+    """Additive metadata. The legacy session event JSON stays readable on rollback."""
+
+    __tablename__ = "washing_session_custom_wash"
+    __table_args__ = (
+        CheckConstraint("version = 1", name="ck_custom_wash_version"),
+        CheckConstraint(
+            f"resolved_fill_target_percent BETWEEN {MIN_CUSTOM_FILL_PERCENT} AND {MAX_CUSTOM_FILL_PERCENT}",
+            name="ck_custom_wash_fill_range",
+        ),
+        CheckConstraint(
+            "manual_fill_target_percent IS NULL OR manual_fill_target_percent = resolved_fill_target_percent",
+            name="ck_custom_wash_manual_match",
+        ),
+    )
+
+    session_id: Mapped[str] = mapped_column(ForeignKey("washing_sessions.session_id"), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    resolved_fill_target_percent: Mapped[float] = mapped_column(Float, nullable=False)
+    manual_fill_target_percent: Mapped[float | None] = mapped_column(Float)
 
 
 async def initialize_session_schema(bind: AsyncEngine) -> None:

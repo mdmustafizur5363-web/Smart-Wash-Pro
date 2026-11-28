@@ -8,7 +8,7 @@ from backend.app.machine.cycle_progress import CycleProgress
 from backend.app.machine.load_detection import assess_load
 from backend.app.machine.safety import SafetyStatus
 from backend.app.machine.states import MachineState
-from backend.app.machine.wash_program import WashingProgram
+from backend.app.machine.wash_program import CustomWashSnapshot, WashingProgram
 from backend.app.machine.washing_cycle import ControlPhase, CycleStatus, WashingCycleEngine
 from backend.app.wash_sessions.domain import (
     EventKind, SessionEvent, SessionFault, SessionIdentity, SessionStatus, utc_now, utc_timestamp,
@@ -84,15 +84,18 @@ class RecordedWashingCycle:
     def safety(self) -> SafetyStatus:
         return self._engine.safety
 
-    def start(self, program: WashingProgram) -> CycleStatus:
-        status = self._engine.start(program)
+    def start(self, program: WashingProgram, *, custom_wash: CustomWashSnapshot | None = None) -> CycleStatus:
+        if custom_wash is None:
+            status = self._engine.start(program)
+        else:
+            status = self._engine.start(program, fixed_fill_target_percent=custom_wash.resolved_fill_target_percent)
         if status.state == MachineState.PREPARING:
             self._clear()
             self._tracking = True
             try:
                 started = utc_timestamp(self._clock())
                 self._identity = SessionIdentity(
-                    self._id_factory(), program, assess_load(status.readings), started,
+                    self._id_factory(), program, assess_load(status.readings), started, custom_wash=custom_wash,
                 )
             except Exception as error:
                 self._worker.report_capture_failure(error)

@@ -9,7 +9,7 @@ from uuid import UUID
 
 from backend.app.machine.load_detection import LoadAssessment, LoadCategory
 from backend.app.machine.sensors import SensorChannel
-from backend.app.machine.wash_program import WashingProgram
+from backend.app.machine.wash_program import CustomWashSnapshot, WashingProgram
 from backend.app.machine.washing_cycle import ControlPhase, CycleFault, CycleStage, FaultSource
 
 
@@ -60,12 +60,15 @@ class SessionIdentity:
     started_at_utc: datetime
     schema_version: int = SCHEMA_VERSION
     mode: Literal["simulation"] = "simulation"
+    custom_wash: CustomWashSnapshot | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.session_id, UUID):
             raise ValueError("session_id must be a UUID")
         if type(self.program) is not WashingProgram or type(self.load) is not LoadAssessment:
             raise ValueError("Session identity requires typed program and load snapshots")
+        if self.custom_wash is not None and type(self.custom_wash) is not CustomWashSnapshot:
+            raise ValueError("Expected a typed custom wash snapshot")
         # Keep the accepted snapshot readable when live load policy changes.
         load = self.load
         if (
@@ -83,7 +86,7 @@ class SessionIdentity:
         object.__setattr__(self, "started_at_utc", utc_timestamp(self.started_at_utc))
 
     def to_dict(self) -> dict:
-        return {
+        fields = {
             "session_id": str(self.session_id),
             "program": asdict(self.program),
             "load": asdict(self.load),
@@ -91,6 +94,9 @@ class SessionIdentity:
             "schema_version": self.schema_version,
             "mode": self.mode,
         }
+        if self.custom_wash is not None:
+            fields["custom_wash"] = asdict(self.custom_wash)
+        return fields
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,6 +265,8 @@ class SessionEvent:
         load["category"] = LoadCategory(load["category"])
         identity["load"] = LoadAssessment(**load)
         identity["program"] = WashingProgram(**identity["program"])
+        if "custom_wash" in identity:
+            identity["custom_wash"] = CustomWashSnapshot(**identity["custom_wash"])
         identity["session_id"] = UUID(identity["session_id"])
         identity["started_at_utc"] = datetime.fromisoformat(identity["started_at_utc"])
         fault = fields.pop("fault")

@@ -2,7 +2,7 @@
 
 import json
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from enum import StrEnum
 from uuid import UUID
@@ -11,10 +11,11 @@ from sqlalchemy import and_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.core.database import SessionLocal
+from backend.app.machine.wash_program import CustomWashSnapshot
 from backend.app.wash_sessions.domain import (
     MAX_SQLITE_INTEGER, EventKind, SessionEvent, SessionStatus, utc_now, utc_timestamp,
 )
-from backend.app.wash_sessions.models import WashingSessionEventRow, WashingSessionRow
+from backend.app.wash_sessions.models import CustomWashRow, WashingSessionEventRow, WashingSessionRow
 
 
 MAX_PAGE_SIZE = 100
@@ -66,15 +67,27 @@ class RecordedEvent:
 
 
 def _payload(event: SessionEvent) -> str:
-    return json.dumps(event.to_dict(), sort_keys=True, separators=(",", ":"), allow_nan=False)
+    fields = event.to_dict()
+    fields["identity"].pop("custom_wash", None)
+    return json.dumps(fields, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
-def _event(row: WashingSessionEventRow) -> SessionEvent:
-    return SessionEvent.from_dict(json.loads(row.payload))
+def _custom_snapshot(custom: CustomWashRow | None) -> CustomWashSnapshot | None:
+    if custom is None:
+        return None
+    return CustomWashSnapshot(custom.resolved_fill_target_percent, custom.manual_fill_target_percent, custom.version)
 
 
-def _record(row: WashingSessionRow, current: WashingSessionEventRow) -> SessionRecord:
-    return SessionRecord(_event(current), row.created_at_utc, row.updated_at_utc)
+def _event(row: WashingSessionEventRow, custom: CustomWashRow | None) -> SessionEvent:
+    fields = json.loads(row.payload)
+    snapshot = _custom_snapshot(custom)
+    if snapshot is not None:
+        fields["identity"]["custom_wash"] = asdict(snapshot)
+    return SessionEvent.from_dict(fields)
+
+
+def _record(row: WashingSessionRow, current: WashingSessionEventRow, custom: CustomWashRow | None) -> SessionRecord:
+    return SessionRecord(_event(current, custom), row.created_at_utc, row.updated_at_utc)
 
 
 def _key(session_id: UUID) -> str:
@@ -133,7 +146,12 @@ class WashingSessionRepository:
                 _project(row, event, now)
                 db.add(row)
                 await db.flush()
+                if event.identity.custom_wash is not None:
+                    db.add(CustomWashRow(session_id=session_id, **asdict(event.identity.custom_wash)))
             else:
+                custom = await db.get(CustomWashRow, session_id)
+                if _custom_snapshot(custom) != event.identity.custom_wash:
+                    raise SessionConflict("Custom wash snapshot cannot change")
                 existing = await db.get(WashingSessionEventRow, (session_id, event.revision))
                 if existing is not None:
                     if existing.payload == payload:
@@ -141,7 +159,7 @@ class WashingSessionRepository:
                     raise SessionConflict("Conflicting duplicate session revision")
                 current = await db.get(WashingSessionEventRow, (session_id, row.revision))
                 assert current is not None
-                previous = _event(current)
+                previous = _event(current, custom)
                 if previous.identity != event.identity:
                     raise SessionConflict("Session identity cannot change")
                 if event.status.terminal and (row.status.terminal or event.revision < row.revision):
@@ -191,13 +209,13 @@ class WashingSessionRepository:
 
     @staticmethod
     def _current_records():
-        return select(WashingSessionRow, WashingSessionEventRow).join(
+        return select(WashingSessionRow, WashingSessionEventRow, CustomWashRow).join(
             WashingSessionEventRow,
             and_(
                 WashingSessionEventRow.session_id == WashingSessionRow.session_id,
                 WashingSessionEventRow.revision == WashingSessionRow.revision,
             ),
-        )
+        ).outerjoin(CustomWashRow, CustomWashRow.session_id == WashingSessionRow.session_id)
 
     async def list_events(
         self, session_id: UUID, *, limit: int = 25, offset: int = 0,
@@ -205,14 +223,16 @@ class WashingSessionRepository:
         session_key = _key(session_id)
         _validate_page(limit, offset)
         statement = (
-            select(WashingSessionEventRow)
+            select(WashingSessionEventRow, CustomWashRow)
+            .outerjoin(CustomWashRow, CustomWashRow.session_id == WashingSessionEventRow.session_id)
             .where(WashingSessionEventRow.session_id == session_key)
             .order_by(WashingSessionEventRow.revision)
             .limit(limit)
             .offset(offset)
         )
         async with self._sessions() as db:
-            return tuple(RecordedEvent(_event(row), row.applied) for row in await db.scalars(statement))
+            result = await db.execute(statement)
+            return tuple(RecordedEvent(_event(row, custom), row.applied) for row, custom in result)
 
     async def reconcile_interrupted(self, *, limit: int = MAX_PAGE_SIZE) -> int:
         """Finalize one boot-only batch. Run before any new controller accepts work."""
@@ -226,9 +246,9 @@ class WashingSessionRepository:
                 .order_by(WashingSessionRow.session_id).limit(limit)
             )
             rows = result.all()
-            for row, current in rows:
+            for row, current, custom in rows:
                 recovered = replace(
-                    _event(current), revision=row.revision + 1, kind=EventKind.RECOVERED,
+                    _event(current, custom), revision=row.revision + 1, kind=EventKind.RECOVERED,
                     status=SessionStatus.INTERRUPTED, observed_at_utc=now,
                 )
                 _project(row, recovered, now)
