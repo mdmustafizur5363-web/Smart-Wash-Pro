@@ -31,6 +31,7 @@ class MotorFault(StrEnum):
     UNEXPECTED_MOTION = "unexpected_motor_motion"
     RAMP_TIMEOUT = "motor_ramp_timeout"
     STOP_TIMEOUT = "motor_stop_timeout"
+    DRIVE_INHIBITED = "motor_drive_inhibited"
 
 
 class MotorSimulationEngine:
@@ -179,6 +180,16 @@ class MotorSimulationEngine:
         else:
             self._state = MotorState.STOPPING
         return self._state
+
+    def inhibit_drive(self) -> MotorState:
+        """Disable drive immediately and let any residual simulated speed coast."""
+        if self._state == MotorState.FAULT:
+            return self._state
+
+        readings = self._sensors.read()
+        if self._state == MotorState.IDLE and readings.spin_speed_rpm == 0:
+            return self._state
+        return self._set_fault(self._safety_fault(readings) or MotorFault.DRIVE_INHIBITED)
 
     def reset(self) -> MotorState:
         if self._operation_in_progress:

@@ -32,6 +32,7 @@
 - [x] 02.3 Load and Overload Detection
 - [x] 02.4 Water Filling and Draining
 - [x] 02.5 Water Heating and Motor Simulation
+- [x] 02.6 Washing, Rinsing, and Spinning Cycle Simulation
 
 ### Phase 02.5 Implementation
 
@@ -55,6 +56,33 @@
 - The review added 19 cases for output inhibition, fault and reset handling, uncommanded motion, water deadlines, and atomic lock-sensor updates. Before the fixes, the four targeted modules reported 15 failed and 119 passed. After the fixes, the full suite on Python 3.13.5 reported 223 passed in 1.12 seconds using an isolated temporary SQLite database.
 - The full suite still reports one Starlette warning for the `httpx` TestClient integration and a startup warning for the unset pytest-asyncio fixture loop scope. The running backend reported simulation mode with `hardware_connected=false`.
 
+### Phase 02.6 Washing Cycle Simulation
+
+- Checkpoint `ee1df82b47fb225d3d360e152eb19aa4731c0af8` was verified on local `main`, `origin/main`, and GitHub `main` before Phase 02.6.
+- `WashingCycleEngine` owns the water, heating, and motor engines over a shared `VirtualSensorEngine`. The existing machine state machine tracks the lifecycle, while `CycleStage` and immutable status snapshots track the sequence, elapsed time, and rinse progress. Each active tick models one second.
+- `WashingProgram` validates heat targets, motor speeds, durations, agitation and spin water limits, release conditions, and the overall deadline. A cold program skips heating. Zero to five rinses are supported. Wash and rinse filling reuse the existing 35%, 50%, and 65% load-based targets.
+- A cycle verifies a nonempty in-capacity load, door closure, and independent lock feedback. It fills, optionally heats, agitates at the configured speed, brakes to standstill, and drains, then repeats the fill, agitation, and drain steps for each rinse. Final spin starts after draining and cuts drive if water rises above the configured spin limit. Motor dwell counts full seconds at target speed.
+- The controller exposes only the virtual output for the current stage and inhibits outputs when the latest feedback violates interlocks. Child fault details and cycle faults retain the original stage and time until reset. A fault stops water and heat and cuts motor drive so residual speed can coast. Reset requires safe water and temperature, no leak, and zero RPM.
+- Normal completion follows controlled braking and passive cooling. The controller releases the simulated lock only at zero RPM with water and temperature within the program's release limits and no leak. Default spin and release water limits are 0%. The cooling model uses 2 C per simulated second down to a 25 C ambient floor. Motor agitation uses unsigned RPM. Water mixing, reversing, and fault recovery actions remain outside this simulation. Fault recovery requires safe virtual feedback from the caller.
+- Python 3.13.5 baseline reported 223 passed in 1.11 seconds. The Phase 02.6 targeted suite reported 68 passed in 0.22 seconds. The full regression reported 291 passed in 1.39 seconds. The runs used isolated SQLite URLs, and the baseline and full regression created their databases under temporary directories. The baseline and full regression each reported one existing Starlette TestClient deprecation, and pytest-asyncio printed the existing fixture-loop scope warning at startup.
+- The cycle runs as an in-memory backend component. Phase 02.7 covers start, pause, resume, and cancel controls. API, touchscreen, persisted sessions, and hardware integration remain future work.
+
+### Phase 02.6 Final Engineering Review
+
+- The review reproduced eight failures across five defects. Rechecking an initially satisfied fill or temperature target consumed a second without advancing the child timer. The controller now rechecks and rearms before the tick, so fill and heat still finish or fault on their original deadlines.
+- Repeated speed drift could keep wash, rinse, or spin active until the overall cycle timeout. Each motor run stage now has its dwell duration plus the existing ramp allowance as its total budget. A native motor fault takes precedence, and dwell completed on the boundary still succeeds.
+- The controller now faults in the current stage when the overall deadline expires at a stage boundary. It starts no further stage on that tick. A cycle that reaches safe completion on the deadline still succeeds.
+- Start accepts an exact validated `WashingProgram` instance so a subclass cannot bypass validation. Fault reset requires removing a simulated overload in addition to satisfying the existing standstill, water, temperature, and leak checks. An empty load may remain at rest after reset. A subsequent start requires a valid load and fresh door closure and independent lock confirmation.
+- Added 35 bounded cases without changing the existing assertions. They cover lock loss in every active stage, original fault retention after a second hazard, independent engines, invalid numeric values, and timing boundaries. Existing coverage also verifies cold wash, zero to five rinses, dry-heat inhibition, mutually exclusive virtual outputs, wet-spin cutoff, coast-down, and safe release.
+- The unmodified baseline reported 291 passed and 1 warning in 1.41 seconds. The reproduction run reported 8 failed and 95 passed in 0.45 seconds. After the fixes, the targeted cycle suite reported 103 passed in 0.29 seconds and the full regression reported 326 passed and 1 warning in 1.48 seconds on Python 3.13.5. All runs used isolated temporary SQLite URLs. The baseline and full regression created SQLite files in temporary directories. The existing Starlette TestClient and pytest-asyncio deprecations remain.
+- Safety feedback is sampled on ticks, and output snapshots check the latest virtual readings. The lock is virtual feedback supplied by the caller and cleared only on safe completion or reset. Fault recovery depends on safe virtual readings from the caller. The cycle remains in-memory, with unsigned drum speed and a simple cooling model. API, kiosk integration, and physical hardware control remain outside this checkpoint.
+
+### Phase 02.7 Design Notes
+
+- Keep the cycle controller as the sole owner of child engines. Represent pause and cancel as requests that enter bounded shutdown steps. Disable heat and flow, stop the drum while interlocks allow controlled braking, and hold the simulated lock. Store the interrupted lifecycle stage, rinse index, dwell, and remaining operation budgets.
+- Enter a settled pause after standstill. Freeze normal progress while continuing safety checks. On resume, validate fresh lock, door, load, water, temperature, and motion feedback, then continue the interrupted stage with its remaining budget. An initial-fill pause needs a way to return to `PREPARING` before `READY`.
+- For cancellation, stop and verify standstill, drain only when interlocks allow, then cool and verify release conditions before unlocking and reporting `CANCELLED`. Give shutdown its own bounded deadlines and retain the first fault if any cleanup step fails.
+
 ## Next Target
 
-Review the prepared Phase 02.4 and 02.5 Git checkpoint for approval. Phase 02.6 covers simulated washing, rinsing, and spinning.
+Obtain approval for the Phase 02.6 Git checkpoint. Phase 02.7 covers simulated start, pause, resume, and cancel.
