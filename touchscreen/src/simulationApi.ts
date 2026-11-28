@@ -12,6 +12,8 @@ export interface Program {
   program: {
     target_temperature_c: number | null
     spin_speed_rpm: number
+    wash_speed_rpm: number
+    rinse_speed_rpm: number
     rinse_count: number
     wash_duration_seconds: number
   }
@@ -49,6 +51,7 @@ export interface SimulationSnapshot {
     state: string
     stage: string
     control_phase: string
+    water_target_percent: number
     readings: {
       water_temperature_c: number
       water_level_percent: number
@@ -168,6 +171,32 @@ export function planWashReview(snapshot: SimulationSnapshot | null, draft: strin
   return snapshot.allowed_commands.includes('start')
     ? { kind: 'ready' }
     : { kind: 'blocked', message: startUnavailable(snapshot) }
+}
+
+export function cycleReadingTargets(snapshot: Pick<SimulationSnapshot, 'cycle' | 'selected_program'>) {
+  const { cycle } = snapshot
+  const program = snapshot.selected_program?.program
+  const temperature = program
+    ? program.target_temperature_c === null ? 'Cold wash · No heat target' : 'Wash target ' + program.target_temperature_c + ' °C'
+    : null
+  const active = cycle.state === 'preparing' || cycle.state === 'running'
+  const normal = active && cycle.control_phase === 'none'
+  const fill = normal && (cycle.stage === 'wash_fill' || cycle.stage === 'rinse_fill')
+  const drain = cycle.control_phase === 'cancelling_drain'
+    || normal && (cycle.stage === 'wash_drain' || cycle.stage === 'rinse_drain')
+  const water = (fill || drain) && Number.isFinite(cycle.water_target_percent)
+    ? (fill ? 'Fill target ' : 'Drain target ') + cycle.water_target_percent + '%'
+    : null
+  let motor: string | null = null
+  if (cycle.control_phase === 'pausing' || cycle.control_phase === 'cancelling_stop'
+      || (normal && ['wash_stop', 'rinse_stop', 'spin_stop'].includes(cycle.stage))) {
+    motor = 'Stop target 0 RPM'
+  } else if (normal && program) {
+    if (cycle.stage === 'wash_agitate') motor = 'Agitation target ' + program.wash_speed_rpm + ' RPM'
+    else if (cycle.stage === 'rinse_agitate') motor = 'Agitation target ' + program.rinse_speed_rpm + ' RPM'
+    else if (cycle.stage === 'spin') motor = 'Spin target ' + program.spin_speed_rpm + ' RPM'
+  }
+  return { temperature, water, motor }
 }
 
 export function readSnapshot(payload: unknown): SimulationSnapshot {

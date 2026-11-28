@@ -109,6 +109,7 @@ button.danger:enabled:hover { background: #93473f; }
 .metric { display: grid; align-content: start; gap: 3px; padding: 10px; border-radius: 9px; background: #102033; overflow-wrap: anywhere; }
 .metric > span { font-size: 13px; }
 .metric > strong { font-size: 16px; }
+.metric > small { color: var(--muted); font-size: 12px; }
 .program-list, form { display: grid; gap: 8px; }
 .choice { display: grid; gap: 4px; padding: 12px; text-align: left; }
 .choice[aria-pressed='true'] { border-color: var(--teal); background: #17413f; }

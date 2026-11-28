@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 
 const modulePath = process.env.SIMULATION_TEST_MODULE
 if (!modulePath) throw new Error('Set SIMULATION_TEST_MODULE to the compiled API module')
-const { CommandChannel, HttpError, commandObservation, planWashReview, readSnapshot, shouldPublish } = await import(pathToFileURL(modulePath).href)
+const { CommandChannel, HttpError, commandObservation, cycleReadingTargets, planWashReview, readSnapshot, shouldPublish } = await import(pathToFileURL(modulePath).href)
 
 const current = { generation: 'run-a', revision: 23 }
 const intent = { action: 'start' }
@@ -189,4 +189,49 @@ test('Review stays unavailable without a connected snapshot, program or valid dr
   assert.equal(planWashReview(null, '3').kind, 'blocked')
   assert.equal(planWashReview({ ...washSetup, selected_program: null }, '3').kind, 'blocked')
   for (const value of ['', 'NaN', '-1', '21']) assert.equal(planWashReview(washSetup, value).kind, 'blocked')
+})
+
+
+const readingExample = {
+  selected_program: { program: {
+    target_temperature_c: 40, wash_speed_rpm: 55, rinse_speed_rpm: 45, spin_speed_rpm: 800,
+  } },
+  cycle: { state: 'running', control_phase: 'none', stage: 'wash_fill', water_target_percent: 50,
+    readings: { water_temperature_c: 25, water_level_percent: 5, spin_speed_rpm: 0 },
+  },
+}
+
+test('stage targets use program settings and the backend water target, independently of measured values', () => {
+  const snapshot = readingExample
+  assert.deepEqual(cycleReadingTargets(snapshot), {
+    temperature: 'Wash target 40 °C', water: 'Fill target 50%', motor: null,
+  })
+  assert.equal(snapshot.cycle.readings.water_level_percent, 5)
+  assert.equal(snapshot.cycle.readings.water_temperature_c, 25)
+  for (const [stage, motor] of [
+    ['wash_agitate', 'Agitation target 55 RPM'], ['rinse_agitate', 'Agitation target 45 RPM'],
+    ['spin', 'Spin target 800 RPM'], ['spin_stop', 'Stop target 0 RPM'],
+  ]) {
+    const targets = cycleReadingTargets({ ...snapshot, cycle: { ...snapshot.cycle, stage } })
+    assert.equal(targets.motor, motor)
+    assert.equal(targets.water, null)
+  }
+})
+
+test('a cancellation target overrides the normal stage and disappears in the terminal state', () => {
+  const snapshot = readingExample
+  const cancelling = { ...snapshot.cycle, state: 'paused', stage: 'wash_agitate', control_phase: 'cancelling_drain', water_target_percent: 0 }
+  const targets = cycleReadingTargets({ ...snapshot, cycle: cancelling })
+  assert.equal(targets.water, 'Drain target 0%')
+  assert.equal(targets.motor, null)
+  const terminal = cycleReadingTargets({ ...snapshot, cycle: { ...cancelling, state: 'cancelled', control_phase: 'none' } })
+  assert.equal(terminal.water, null)
+  assert.equal(terminal.motor, null)
+})
+
+test('a cold-wash program does not present ambient measured temperature as a setpoint', () => {
+  const snapshot = readingExample
+  const cold = { ...snapshot.selected_program.program, target_temperature_c: null }
+  assert.equal(cycleReadingTargets({ ...snapshot, selected_program: { program: cold } }).temperature,
+    'Cold wash · No heat target')
 })

@@ -2,6 +2,7 @@
 
 import asyncio
 from functools import partial
+from itertools import groupby
 from uuid import uuid4
 
 import pytest
@@ -616,3 +617,69 @@ async def test_start_explanation_preserves_independent_interlocks(door_closed, d
     finally:
         await runtime.shutdown()
         await worker.close()
+
+
+@pytest.mark.parametrize("preset", ["quick-cold", "daily", "delicates"])
+def test_presets_complete_with_consistent_measured_readings_and_durable_results(client, preset):
+    ready(client, program=preset, weight=5)
+    accept(client, "start")
+    program = PROGRAMS[preset].program
+    controller = client.app.state.simulation.runtime
+    frames = []
+    for _ in range(600):
+        snapshot = status(client)
+        cycle = snapshot["cycle"]
+        readings = cycle["readings"]
+        frames.append(snapshot)
+
+        assert cycle["fault"] is None
+        assert sum(cycle["outputs"].values()) <= 1
+        if cycle["state"] == "completed":
+            assert readings["spin_speed_rpm"] == readings["water_level_percent"] == 0
+            assert not readings["door_locked"]
+            assert readings["water_temperature_c"] <= program.max_unlock_temperature_c
+            assert snapshot["progress"]["overall_progress_percent"] == 100
+            assert snapshot["progress"]["estimated_remaining_cycle_seconds"] == 0
+            break
+
+        assert readings["door_closed"] and readings["door_locked"]
+        if cycle["outputs"]["heater_active"]:
+            assert readings["water_level_percent"] >= program.min_agitation_water_percent
+        client.portal.call(controller.tick)
+    else:
+        pytest.fail("Preset did not finish within 600 simulated seconds")
+
+    observed_stages = [stage for stage, _ in groupby(frame["cycle"]["stage"] for frame in frames)]
+    expected_stages = ["wash_fill"]
+    if program.target_temperature_c is not None:
+        expected_stages.append("wash_heat")
+    expected_stages.extend(["wash_agitate", "wash_stop", "wash_drain"])
+    expected_stages.extend(["rinse_fill", "rinse_agitate", "rinse_stop", "rinse_drain"] * program.rinse_count)
+    expected_stages.extend(["spin", "spin_stop", "cool_down", "complete"])
+    assert observed_stages == expected_stages
+
+    def cycles(stage):
+        return [frame["cycle"] for frame in frames if frame["cycle"]["stage"] == stage]
+
+    assert frames[0]["cycle"]["readings"]["water_level_percent"] == 0
+    assert all(cycle["water_target_percent"] == 50 for stage in ("wash_fill", "rinse_fill") for cycle in cycles(stage))
+    assert any(cycle["readings"]["water_level_percent"] == 5 for cycle in cycles("wash_fill"))
+    assert all(cycle["readings"]["water_level_percent"] == 50
+               for stage in ("wash_agitate", "rinse_agitate") for cycle in cycles(stage))
+    assert all(cycle["water_target_percent"] == 0 for stage in ("wash_drain", "rinse_drain") for cycle in cycles(stage))
+    assert all(cycle["readings"]["water_level_percent"] == 0 for cycle in cycles("spin"))
+    assert max(cycle["readings"]["water_temperature_c"] for cycle in cycles("wash_agitate")) == (
+        25 if program.target_temperature_c is None else program.target_temperature_c
+    )
+    for stage, target in (("wash_agitate", program.wash_speed_rpm), ("rinse_agitate", program.rinse_speed_rpm),
+                          ("spin", program.spin_speed_rpm)):
+        assert max(cycle["readings"]["spin_speed_rpm"] for cycle in cycles(stage)) == target
+
+    history_flush(client)
+    response = client.get(PATH + "/history/" + frames[-1]["session_id"])
+    assert response.status_code == 200, response.text
+    session = response.json()
+    assert session["status"] == "completed"
+    assert session["terminal_at_utc"]
+    assert session["rinses_completed"] == program.rinse_count
+    assert session["identity"]["program"]["target_temperature_c"] == program.target_temperature_c

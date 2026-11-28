@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import './App.css'
 import { useLiveDashboard } from './hooks/useLiveDashboard'
-import { parseWeightDraft, planWashReview, requestJson, simulationPath, startUnavailable } from './simulationApi'
+import { cycleReadingTargets, parseWeightDraft, planWashReview, requestJson, simulationPath, startUnavailable } from './simulationApi'
 import type {
   Action, HistoryPage, PersistenceHealth, Program, Session, SimulationSnapshot,
 } from './simulationApi'
@@ -57,8 +57,10 @@ function useResource<T>(path: string | null, online: boolean, interval?: number)
   return result?.path === path ? result : null
 }
 
-function Metric({ name, children }: { name: string; children: ReactNode }) {
-  return <div className="metric"><span>{name}</span><strong>{children}</strong></div>
+function Metric({ name, children, target }: { name: string; children: ReactNode; target?: string | null }) {
+  return <div className="metric">
+    <span>{name}</span><strong>{children}</strong>{target && <small>{target}</small>}
+  </div>
 }
 
 function Tag({ children }: { children: ReactNode }) {
@@ -201,7 +203,7 @@ function ProgramConfirmation({ live, start, back }: { live: Live; start: () => v
       <div><h2>Confirm wash</h2><p className="muted">{option?.name ?? 'Choose a program'}</p></div>
       <div className="metrics two">
         <Metric name="Laundry">{snapshot?.load_confirmed ? snapshot.load.weight_kg + ' kg' : 'Unconfirmed'}</Metric>
-        <Metric name="Water temperature">{option?.program.target_temperature_c == null ? 'Unheated' : option.program.target_temperature_c + ' °C'}</Metric>
+        <Metric name="Wash temperature target">{!option ? '—' : option.program.target_temperature_c === null ? 'Unheated' : option.program.target_temperature_c + ' °C'}</Metric>
         <Metric name="Rinses">{option?.program.rinse_count ?? '—'}</Metric>
         <Metric name="Door lock">{snapshot?.cycle.readings.door_locked ? 'Confirmed' : 'Unconfirmed'}</Metric>
       </div>
@@ -250,6 +252,7 @@ function CycleDashboard({ live, setup }: { live: Live; setup: () => void }) {
   const percent = cancelling ? progress.shutdown_progress_percent : progress.overall_progress_percent
   const eta = cancelling ? progress.estimated_shutdown_remaining_seconds : progress.estimated_remaining_cycle_seconds
   const reading = cycle.readings
+  const targets = cycleReadingTargets(snapshot)
   const heading = cycle.state === 'fault' ? 'Wash faulted' : cycle.state === 'completed' ? 'Wash completed'
     : cycle.state === 'cancelled' ? 'Wash cancelled' : snapshot.selected_program?.name ?? 'Current wash'
 
@@ -284,9 +287,9 @@ function CycleDashboard({ live, setup }: { live: Live; setup: () => void }) {
       <section className="panel">
         <h2>Virtual readings</h2>
         <div className="metrics two">
-          <Metric name="Temperature">{reading.water_temperature_c.toFixed(1)} °C</Metric>
-          <Metric name="Water level">{reading.water_level_percent.toFixed(0)}%</Metric>
-          <Metric name="Drum speed">{reading.spin_speed_rpm} RPM</Metric>
+          <Metric name="Measured temperature" target={targets.temperature}>{reading.water_temperature_c.toFixed(1)} °C</Metric>
+          <Metric name="Measured water level" target={targets.water}>{reading.water_level_percent.toFixed(0)}%</Metric>
+          <Metric name="Measured drum speed" target={targets.motor}>{reading.spin_speed_rpm} RPM</Metric>
           <Metric name="Rinses complete">{progress.rinses_completed} / {progress.total_rinses}</Metric>
           <Metric name="Door">{reading.door_closed ? 'Closed' : 'Open'}</Metric>
           <Metric name="Door lock">{reading.door_locked ? 'Confirmed' : 'Released'}</Metric>
