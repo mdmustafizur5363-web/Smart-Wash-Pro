@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from backend.app.core.exceptions import AppError
 from backend.app.machine.cycle_progress import CycleProgress
-from backend.app.machine.load_detection import LoadAssessment, assess_load
+from backend.app.machine.load_detection import LoadAssessment, LoadCategory, assess_load
 from backend.app.machine.safety import SafetyStatus
 from backend.app.machine.sensors import VirtualSensorEngine
 from backend.app.machine.states import MachineState
@@ -86,6 +86,12 @@ SimulationCommand = Annotated[
 
 
 @dataclass(frozen=True, slots=True)
+class StartBlocker:
+    code: str
+    message: str
+
+
+@dataclass(frozen=True, slots=True)
 class SimulationSnapshot:
     generation: UUID
     revision: int
@@ -99,6 +105,7 @@ class SimulationSnapshot:
     cycle: CycleStatus
     progress: CycleProgress
     safety: SafetyStatus
+    start_blocker: StartBlocker | None
     mode: Literal["simulation"] = "simulation"
     hardware_connected: Literal[False] = False
 
@@ -149,27 +156,46 @@ class SimulationRuntime:
     def snapshot(self) -> SimulationSnapshot:
         return self._snapshot
 
+    def _start_blocker(self, cycle: CycleStatus, safety: SafetyStatus, load: LoadAssessment) -> StartBlocker | None:
+        readings = cycle.readings
+        if not self._accepting:
+            return StartBlocker("SIMULATION_STOPPED", "Wait for the simulation to become ready.")
+        if CycleCommand.START not in cycle.allowed_commands:
+            return StartBlocker("WASH_NOT_IDLE", "Finish or reset the current wash before starting another one.")
+        if self._selected is None:
+            return StartBlocker("PROGRAM_REQUIRED", "Choose a washing program before starting.")
+        if not self._load_confirmed:
+            return StartBlocker("LOAD_UNCONFIRMED", "Apply the laundry weight before starting.")
+        if not load.load_accepted:
+            if load.category == LoadCategory.EMPTY:
+                return StartBlocker("LOAD_EMPTY", "Enter a laundry weight greater than zero.")
+            return StartBlocker("LOAD_OVERLOAD", f"Reduce the laundry weight to {load.capacity_kg:g} kg or less.")
+        if not readings.door_closed:
+            return StartBlocker("DOOR_OPEN", "Start blocked because the simulated door is open.")
+        if not readings.door_locked:
+            return StartBlocker("DOOR_LOCK_UNCONFIRMED", "Start blocked because the simulated door lock is not confirmed.")
+        if safety.active_hazards:
+            return StartBlocker("SAFETY_INTERLOCK", "Start blocked by a safety interlock. Check Diagnostics.")
+        return None
+
     def _capture(self) -> SimulationSnapshot:
         cycle = self._cycle.status
         safety = self._cycle.safety
         load = assess_load(cycle.readings)
+        start_blocker = self._start_blocker(cycle, safety, load)
         available: list[SetupAction | CycleCommand] = []
         if self._accepting:
             if cycle.state == MachineState.IDLE:
                 available.extend((SetupAction.SELECT_PROGRAM, SetupAction.SET_LOAD))
             available.extend(
                 command for command in cycle.allowed_commands
-                if (command != CycleCommand.START or (
-                    self._selected is not None and self._load_confirmed and load.load_accepted
-                    and cycle.readings.door_closed and cycle.readings.door_locked
-                    and not safety.active_hazards
-                ))
+                if (command != CycleCommand.START or start_blocker is None)
                 and (command != CycleCommand.RESET or safety.reset_eligible)
             )
         return SimulationSnapshot(
             self._generation, self._revision, self._command_revision, self._accepting,
             self._selected, self._load_confirmed, load, tuple(available), self._cycle.session_id,
-            cycle, self._cycle.progress, safety,
+            cycle, self._cycle.progress, safety, start_blocker,
         )
 
     def _publish(self, *, command: bool = False) -> SimulationSnapshot:
@@ -205,6 +231,8 @@ class SimulationRuntime:
 
             status = self._capture()
             if request.action not in status.allowed_commands:
+                if request.action == CycleCommand.START and status.start_blocker is not None:
+                    raise AppError("COMMAND_UNAVAILABLE", status.start_blocker.message, 409)
                 raise AppError("COMMAND_UNAVAILABLE", "Command is unavailable in the current simulation state", 409)
             self._apply(request, status)
             snapshot = self._publish(command=True)

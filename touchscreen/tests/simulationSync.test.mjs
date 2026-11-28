@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 
 const modulePath = process.env.SIMULATION_TEST_MODULE
 if (!modulePath) throw new Error('Set SIMULATION_TEST_MODULE to the compiled API module')
-const { CommandChannel, HttpError, commandObservation, readSnapshot, shouldPublish } = await import(pathToFileURL(modulePath).href)
+const { CommandChannel, HttpError, commandObservation, planWashReview, readSnapshot, shouldPublish } = await import(pathToFileURL(modulePath).href)
 
 const current = { generation: 'run-a', revision: 23 }
 const intent = { action: 'start' }
@@ -156,4 +156,37 @@ test('a command is bound to the rendered snapshot across polls and generations',
   assert.equal(commandObservation(visible, { ...unchangedProgram, generation: 'run-b' }, 'start'), null)
   assert.equal(commandObservation(visible, { ...unchangedProgram, allowed_commands: [] }, 'start'), null)
   assert.equal(commandObservation(visible, null, 'start'), null)
+})
+
+
+const washSetup = {
+  selected_program: { id: 'delicates' },
+  load_confirmed: false,
+  load: { weight_kg: 0 },
+  allowed_commands: ['select_program', 'set_load'],
+  start_blocker: { code: 'LOAD_UNCONFIRMED', message: 'Apply the laundry weight before starting.' },
+}
+
+test('Review confirms an edited draft without sending Start or requiring a separate Apply tap', () => {
+  assert.deepEqual(planWashReview(washSetup, '3.5'), { kind: 'confirm_load', weight_kg: 3.5 })
+  const assessed = { ...washSetup, load_confirmed: true, load: { weight_kg: 3.5 }, allowed_commands: ['set_load', 'start'] }
+  assert.deepEqual(planWashReview(assessed, '3.5'), { kind: 'ready' })
+  assert.deepEqual(planWashReview(assessed, '4'), { kind: 'confirm_load', weight_kg: 4 })
+})
+
+test('an applied load without authoritative Start eligibility explains the blocker', () => {
+  for (const [weight, code, message] of [
+    [0, 'LOAD_EMPTY', 'Enter more than zero.'],
+    [11, 'LOAD_OVERLOAD', 'Reduce the laundry weight.'],
+    [3.5, 'DOOR_LOCK_UNCONFIRMED', 'The simulated door lock is not confirmed.'],
+  ]) {
+    const blocked = { ...washSetup, load_confirmed: true, load: { weight_kg: weight }, start_blocker: { code, message } }
+    assert.deepEqual(planWashReview(blocked, String(weight)), { kind: 'blocked', message })
+  }
+})
+
+test('Review stays unavailable without a connected snapshot, program or valid draft', () => {
+  assert.equal(planWashReview(null, '3').kind, 'blocked')
+  assert.equal(planWashReview({ ...washSetup, selected_program: null }, '3').kind, 'blocked')
+  for (const value of ['', 'NaN', '-1', '21']) assert.equal(planWashReview(washSetup, value).kind, 'blocked')
 })

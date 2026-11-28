@@ -37,6 +37,7 @@ export interface SimulationSnapshot {
   revision: number
   command_revision: number
   accepting_commands: boolean
+  start_blocker?: { code: string; message: string } | null
   mode: 'simulation'
   hardware_connected: false
   selected_program: Program | null
@@ -139,6 +140,34 @@ export async function requestJson<T>(path: string, options: RequestInit = {}): P
     throw new HttpError(response.status, body?.error?.message ?? ('HTTP ' + response.status))
   }
   return response.json()
+}
+
+type WashReview =
+  | { kind: 'ready' }
+  | { kind: 'confirm_load'; weight_kg: number }
+  | { kind: 'blocked'; message: string }
+
+export function parseWeightDraft(draft: string): number | null {
+  const weight = Number(draft)
+  return draft.trim() && Number.isFinite(weight) && weight >= 0 && weight <= 20 ? weight : null
+}
+
+export function startUnavailable(snapshot: SimulationSnapshot | null): string {
+  return snapshot?.start_blocker?.message ?? 'Wait for current simulation status before starting.'
+}
+
+export function planWashReview(snapshot: SimulationSnapshot | null, draft: string): WashReview {
+  if (!snapshot || !snapshot.selected_program) return { kind: 'blocked', message: startUnavailable(snapshot) }
+  const weight = parseWeightDraft(draft)
+  if (weight === null) return { kind: 'blocked', message: 'Enter a simulated laundry weight between 0 and 20 kg.' }
+  if (!snapshot.load_confirmed || snapshot.load.weight_kg !== weight) {
+    return snapshot.allowed_commands.includes('set_load')
+      ? { kind: 'confirm_load', weight_kg: weight }
+      : { kind: 'blocked', message: startUnavailable(snapshot) }
+  }
+  return snapshot.allowed_commands.includes('start')
+    ? { kind: 'ready' }
+    : { kind: 'blocked', message: startUnavailable(snapshot) }
 }
 
 export function readSnapshot(payload: unknown): SimulationSnapshot {

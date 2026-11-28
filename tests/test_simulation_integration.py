@@ -559,3 +559,60 @@ async def test_cancelled_lifespan_keeps_owner_and_database_alive_until_terminal_
             await running.worker.close()
         await bind.dispose()
         await contender.dispose()
+
+
+def test_start_reports_unconfirmed_empty_and_overloaded_loads_before_accepting(client):
+    missing_program = status(client)
+    assert missing_program["start_blocker"]["code"] == "PROGRAM_REQUIRED"
+    assert "Choose a washing program" in post(client, "start").json()["error"]["message"]
+
+    accept(client, "select_program", program_id="quick-cold")
+    assert status(client)["start_blocker"]["code"] == "LOAD_UNCONFIRMED"
+    rejected = post(client, "start")
+    assert rejected.status_code == 409
+    assert "Apply the laundry weight" in rejected.json()["error"]["message"]
+    assert not status(client)["cycle"]["readings"]["door_locked"]
+
+    for weight, reason, message in [
+        (0, "LOAD_EMPTY", "Enter a laundry weight greater than zero"),
+        (11, "LOAD_OVERLOAD", "Reduce the laundry weight"),
+    ]:
+        accept(client, "set_load", weight_kg=weight)
+        blocked = status(client)
+        assert blocked["start_blocker"]["code"] == reason
+        assert "start" not in blocked["allowed_commands"]
+        assert blocked["session_id"] is None
+        assert message in post(client, "start").json()["error"]["message"]
+
+    accept(client, "set_load", weight_kg=3.5)
+    available = status(client)
+    assert available["start_blocker"] is None
+    assert "start" in available["allowed_commands"]
+    assert available["cycle"]["readings"]["door_closed"]
+    assert available["cycle"]["readings"]["door_locked"]
+    assert accept(client, "start")["state"] == "preparing"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("door_closed,door_locked,leakage,reason,message", [
+    (False, False, False, "DOOR_OPEN", "simulated door is open"),
+    (True, False, False, "DOOR_LOCK_UNCONFIRMED", "lock is not confirmed"),
+    (True, True, True, "SAFETY_INTERLOCK", "safety interlock"),
+])
+async def test_start_explanation_preserves_independent_interlocks(door_closed, door_locked, leakage, reason, message):
+    sensors = VirtualSensorEngine()
+    sensors.update(door_closed=door_closed, door_locked=door_locked, leakage_detected=leakage)
+    worker = SessionPersistenceWorker(AcknowledgingWriter())
+    runtime = SimulationRuntime(worker, sensors=sensors)
+    try:
+        await prepare(runtime)
+        assert runtime.snapshot.start_blocker.code == reason
+        assert CycleCommand.START not in runtime.snapshot.allowed_commands
+        with pytest.raises(AppError, match=message) as rejected:
+            await runtime.execute(control(runtime, CycleCommand.START))
+        assert rejected.value.code == "COMMAND_UNAVAILABLE"
+        assert runtime.snapshot.cycle.state == MachineState.IDLE
+        assert runtime.snapshot.session_id is None
+    finally:
+        await runtime.shutdown()
+        await worker.close()

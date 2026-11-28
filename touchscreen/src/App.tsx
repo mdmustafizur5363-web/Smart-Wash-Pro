@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import './App.css'
 import { useLiveDashboard } from './hooks/useLiveDashboard'
-import { requestJson, simulationPath } from './simulationApi'
+import { parseWeightDraft, planWashReview, requestJson, simulationPath, startUnavailable } from './simulationApi'
 import type {
   Action, HistoryPage, PersistenceHealth, Program, Session, SimulationSnapshot,
 } from './simulationApi'
@@ -112,19 +112,39 @@ function Home({ snapshot, navigate }: { snapshot: SimulationSnapshot | null; nav
 function ProgramSetup({ live, review }: { live: Live; review: () => void }) {
   const programs = useResource<Program[]>(simulationPath + '/programs', live.connection === 'online')
   const [weight, setWeight] = useState(String(live.snapshot?.load_confirmed ? live.snapshot.load.weight_kg : 3))
-  const number = Number(weight)
-  const validWeight = weight.trim() !== '' && Number.isFinite(number) && number >= 0 && number <= 20
+  const [feedback, setFeedback] = useState<string | null>(null)
+  const number = parseWeightDraft(weight)
   const applied = live.snapshot?.load_confirmed && live.snapshot.load.weight_kg === number
   const selected = live.snapshot?.selected_program
+  const plan = planWashReview(live.connection === 'online' ? live.snapshot : null, weight)
 
   async function apply(event: FormEvent) {
     event.preventDefault()
-    if (validWeight) await live.send({ action: 'set_load', weight_kg: number })
+    setFeedback(null)
+    if (number !== null) await live.send({ action: 'set_load', weight_kg: number })
+  }
+
+  async function openReview() {
+    setFeedback(null)
+    if (plan.kind === 'ready') {
+      review()
+    } else if (plan.kind === 'confirm_load') {
+      const observed = await live.send({ action: 'set_load', weight_kg: plan.weight_kg })
+      if (!observed) return
+      const assessed = planWashReview(observed, weight)
+      if (assessed.kind === 'ready') review()
+      else setFeedback(assessed.kind === 'blocked' ? assessed.message : 'The displayed load was not confirmed. Try again.')
+    }
+  }
+
+  function updateWeight(draft: string) {
+    setFeedback(null)
+    setWeight(draft)
   }
 
   function adjust(delta: number) {
-    const value = validWeight ? number : 0
-    setWeight(String(Math.min(20, Math.max(0, Math.round((value + delta) * 10) / 10))))
+    const value = number ?? 0
+    updateWeight(String(Math.min(20, Math.max(0, Math.round((value + delta) * 10) / 10))))
   }
 
   return (
@@ -137,7 +157,10 @@ function ProgramSetup({ live, review }: { live: Live; review: () => void }) {
           {programs?.data?.map((option) => (
             <button key={option.id} className="choice" aria-pressed={selected?.id === option.id}
               disabled={!can(live, 'select_program')}
-              onClick={() => void live.send({ action: 'select_program', program_id: option.id })}>
+              onClick={() => {
+                setFeedback(null)
+                void live.send({ action: 'select_program', program_id: option.id })
+              }}>
               <strong>{option.name}</strong>
               <span>{option.program.target_temperature_c == null ? 'Unheated' : option.program.target_temperature_c + ' °C'}
                 {' · '}{option.program.spin_speed_rpm} RPM · {option.program.rinse_count} rinses</span>
@@ -153,15 +176,18 @@ function ProgramSetup({ live, review }: { live: Live; review: () => void }) {
           <div className="stepper">
             <button type="button" aria-label="Decrease weight" disabled={!can(live, 'set_load')} onClick={() => adjust(-0.5)}>−</button>
             <input id="weight" type="number" inputMode="decimal" min="0" max="20" step="any" value={weight}
-              disabled={!can(live, 'set_load')} onChange={(event) => setWeight(event.target.value)} />
+              disabled={!can(live, 'set_load')} onChange={(event) => updateWeight(event.target.value)} />
             <button type="button" aria-label="Increase weight" disabled={!can(live, 'set_load')} onClick={() => adjust(0.5)}>+</button>
           </div>
-          <button type="submit" disabled={!validWeight || !can(live, 'set_load')}>Apply load</button>
+          <button type="submit" disabled={number === null || !can(live, 'set_load')}>Apply load</button>
         </form>
         <div className="load-result" aria-live="polite">
-          {applied ? <Tag>{label(live.snapshot?.load.category ?? '')} · {number} kg</Tag> : 'Apply weight to validate the load.'}
+          {applied && <Tag>{label(live.snapshot?.load.category ?? '')} · {number} kg</Tag>}
+          <div>{feedback ?? (plan.kind === 'blocked' ? plan.message
+            : plan.kind === 'confirm_load' ? 'Review validates the displayed load. You confirm Start on the next screen.' : null)}</div>
         </div>
-        <button className="primary" disabled={!applied || !can(live, 'start')} onClick={review}>Review and start</button>
+        <button className="primary" disabled={live.pending || plan.kind === 'blocked'}
+          onClick={() => void openReview()}>Review and start</button>
       </section>
     </div>
   )
@@ -179,6 +205,9 @@ function ProgramConfirmation({ live, start, back }: { live: Live; start: () => v
         <Metric name="Rinses">{option?.program.rinse_count ?? '—'}</Metric>
         <Metric name="Door lock">{snapshot?.cycle.readings.door_locked ? 'Confirmed' : 'Unconfirmed'}</Metric>
       </div>
+      {!live.pending && !can(live, 'start') && <p className="alert" role="status">
+        {startUnavailable(live.connection === 'online' ? snapshot : null)}
+      </p>}
       <div className="actions">
         <button onClick={back}>Edit setup</button>
         <button className="primary" disabled={!can(live, 'start')} onClick={start}>Start wash</button>

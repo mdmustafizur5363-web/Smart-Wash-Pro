@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { CommandChannel, commandObservation, readSnapshot, requestJson, shouldPublish, simulationPath } from '../simulationApi'
+import { CommandChannel, commandObservation, readSnapshot, requestJson, shouldPublish, simulationPath, startUnavailable } from '../simulationApi'
 import type { Intent, SimulationSnapshot } from '../simulationApi'
 
 type Connection = 'connecting' | 'online' | 'stale'
@@ -66,12 +66,20 @@ export function useLiveDashboard() {
   }, [refresh])
 
   async function send(intent: Intent) {
-    if (submitting.current || live.connection !== 'online' || current.current.connection !== 'online') {
-      return false
+    if (submitting.current) return null
+    if (live.connection !== 'online' || current.current.connection !== 'online') {
+      setNotice('Wait for the simulation to reconnect before sending a command.')
+      return null
     }
     // An action belongs to the state shown to the operator, even before a poll has rendered.
-    const snapshot = commandObservation(live.snapshot, current.current.snapshot, intent.action)
-    if (!snapshot) return false
+    const latest = current.current.snapshot
+    const snapshot = commandObservation(live.snapshot, latest, intent.action)
+    if (!snapshot) {
+      setNotice(intent.action === 'start' && latest?.start_blocker
+        ? startUnavailable(latest)
+        : 'The current simulation state changed. Review the displayed values and try again.')
+      return null
+    }
     submitting.current = true
     setPending(true)
     setNotice(null)
@@ -84,10 +92,15 @@ export function useLiveDashboard() {
         receipt: (id, generation) => requestJson(simulationPath + '/commands/' + id + '?generation=' + generation),
       })
       if (result.kind === 'rejected' || result.kind === 'unknown') setNotice(result.message)
-      return result.kind === 'confirmed'
+      if (result.kind !== 'confirmed') return null
+      if (current.current.connection !== 'online') {
+        setNotice('The command was acknowledged. Wait for live status before continuing.')
+        return null
+      }
+      return current.current.snapshot
     } catch {
       setNotice('Could not issue the command. Check the current machine state.')
-      return false
+      return null
     } finally {
       submitting.current = false
       setPending(false)
