@@ -7,21 +7,25 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from backend.app.core.database import (
     check_database,
-    close_database,
+    engine,
 )
 
 from backend.app.api.hardware import router as hardware_router
+from backend.app.api.simulation import router as simulation_router
 from backend.app.core.exceptions import register_exception_handlers
 from backend.app.core.config import settings
+from backend.app.services.simulation_lifecycle import launch_simulation
 from backend.app.services.system_health import get_system_health
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    try:
-        yield
-    finally:
-        await close_database()
+    async with launch_simulation(engine) as running:
+        app.state.simulation = running
+        try:
+            yield
+        finally:
+            del app.state.simulation
 
 
 app = FastAPI(
@@ -107,6 +111,7 @@ async def database_health():
 
 
 app.include_router(hardware_router)
+app.include_router(simulation_router)
 
 
 register_exception_handlers(app)

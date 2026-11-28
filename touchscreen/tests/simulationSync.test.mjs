@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { pathToFileURL } from 'node:url'
+
+const modulePath = process.env.SIMULATION_TEST_MODULE
+if (!modulePath) throw new Error('Set SIMULATION_TEST_MODULE to the compiled API module')
+const { CommandChannel, HttpError, commandObservation, readSnapshot, shouldPublish } = await import(pathToFileURL(modulePath).href)
+
+const current = { generation: 'run-a', revision: 23 }
+const intent = { action: 'start' }
+const idFactory = () => 'first-intent'
+const matchingAck = { command_id: idFactory(), generation: current.generation }
+
+test('out-of-order polling cannot replace a newer revision or runtime generation', () => {
+  assert.equal(shouldPublish(2, 2, current, { ...current, revision: 22 }), false)
+  assert.equal(shouldPublish(1, 2, { generation: 'run-b', revision: 0 }, current), false)
+  assert.equal(shouldPublish(3, 2, current, { ...current, revision: 24 }), true)
+  const restarted = { generation: 'run-b', revision: 0 }
+  assert.equal(shouldPublish(4, 3, current, restarted), true)
+  assert.equal(shouldPublish(5, 4, restarted, current, [current.generation]), false)
+})
+
+test('a double tap sends a single command while the first is in flight', async () => {
+  const channel = new CommandChannel()
+  let release
+  let sends = 0
+  const transport = {
+    send(body) {
+      sends += 1
+      assert.deepEqual(body, { ...intent, command_id: idFactory(), ...current })
+      return new Promise((resolve) => { release = () => resolve(matchingAck) })
+    },
+    status: async () => current,
+    receipt: async () => { assert.fail('No receipt lookup is needed') },
+  }
+  const pending = channel.issue(intent, current, transport, idFactory)
+  assert.deepEqual(await channel.issue(intent, current, transport, idFactory), { kind: 'busy' })
+  release()
+  assert.deepEqual(await pending, { kind: 'confirmed' })
+  assert.equal(sends, 1)
+})
+
+test('a lost command response is resolved via the retained receipt without replaying POST', async () => {
+  const calls = []
+  const transport = {
+    send: async () => { calls.push('send'); throw new Error('Network request lost') },
+    status: async () => { calls.push('status'); return current },
+    receipt: async (id, generation) => {
+      calls.push('receipt')
+      assert.equal(id, idFactory())
+      assert.equal(generation, current.generation)
+      return matchingAck
+    },
+  }
+  const result = await new CommandChannel().issue(intent, current, transport, idFactory)
+  assert.equal(result.kind, 'confirmed')
+  assert.deepEqual(calls, ['send', 'status', 'receipt'])
+})
+
+test('disconnection, generation rollover and missing receipts do not trigger automatic replay', async () => {
+  for (const snapshot of [null, { generation: 'run-b', revision: 0 }, current]) {
+    let sends = 0
+    let receiptQueries = 0
+    const transport = {
+      send: async () => { sends += 1; throw new Error('Timed out') },
+      status: async () => {
+        if (!snapshot) throw new Error('Disconnected')
+        return snapshot
+      },
+      receipt: async () => { receiptQueries += 1; throw new HttpError(404, 'No retained receipt') },
+    }
+    const result = await new CommandChannel().issue(intent, current, transport, idFactory)
+    assert.equal(result.kind, 'unknown')
+    assert.equal(sends, 1)
+    assert.equal(receiptQueries, snapshot === current ? 1 : 0)
+  }
+})
+
+test('a rejected command refreshes status without claiming a successful outcome', async () => {
+  const calls = []
+  const transport = {
+    send: async () => { calls.push('send'); throw new HttpError(409, 'Command unavailable') },
+    status: async () => { calls.push('status'); return current },
+    receipt: async () => { assert.fail('An explicit rejection needs no receipt lookup') },
+  }
+  const result = await new CommandChannel().issue(intent, current, transport, idFactory)
+  assert.deepEqual(result, { kind: 'rejected', message: 'Command unavailable' })
+  assert.deepEqual(calls, ['send', 'status'])
+})
+
+
+test('HTTP 408 checks the receipt rather than assuming the command was rejected', async () => {
+  const calls = []
+  const transport = {
+    send: async () => { calls.push('send'); throw new HttpError(408, 'Request timed out') },
+    status: async () => { calls.push('status'); return current },
+    receipt: async () => { calls.push('receipt'); return matchingAck },
+  }
+  const result = await new CommandChannel().issue(intent, current, transport, idFactory)
+  assert.deepEqual(result, { kind: 'confirmed' })
+  assert.deepEqual(calls, ['send', 'status', 'receipt'])
+})
+
+test('a browser abort cannot cause a POST replay or a guessed success', async () => {
+  const calls = []
+  const transport = {
+    send: async () => { calls.push('send'); throw new DOMException('Timed out', 'TimeoutError') },
+    status: async () => { calls.push('status'); return current },
+    receipt: async () => { calls.push('receipt'); throw new HttpError(404, 'No retained receipt') },
+  }
+  const result = await new CommandChannel().issue(intent, current, transport, idFactory)
+  assert.equal(result.kind, 'unknown')
+  assert.deepEqual(calls, ['send', 'status', 'receipt'])
+})
+
+
+test('only a coherent virtual status response may enable controls', () => {
+  const snapshot = {
+    ...current,
+    command_revision: 21,
+    accepting_commands: true,
+    load_confirmed: true,
+    mode: 'simulation',
+    hardware_connected: false,
+    allowed_commands: ['start'],
+    load: { weight_kg: 3, category: 'light' },
+    cycle: {
+      state: 'idle', stage: 'idle', control_phase: 'none',
+      readings: {
+        water_temperature_c: 25, water_level_percent: 0, spin_speed_rpm: 0,
+        door_closed: true, door_locked: true,
+      },
+    },
+    progress: { estimate_status: 'idle' },
+    safety: { state: 'clear', feedback: { samples: [] }, active_hazards: [] },
+    selected_program: null,
+  }
+  assert.equal(readSnapshot(snapshot), snapshot)
+  for (const malformed of [
+    { mode: 'simulation', hardware_connected: false },
+    { ...snapshot, hardware_connected: true },
+    { ...snapshot, allowed_commands: null },
+    { ...snapshot, command_revision: snapshot.revision + 1 },
+    { ...snapshot, cycle: { ...snapshot.cycle, readings: null } },
+  ]) {
+    assert.throws(() => readSnapshot(malformed), /Authoritative simulation status unavailable/)
+  }
+})
+
+test('a command is bound to the rendered snapshot across polls and generations', () => {
+  const visible = { ...current, accepting_commands: true, allowed_commands: ['start'] }
+  const unchangedProgram = { ...visible, revision: 25, command_revision: 21 }
+  assert.equal(commandObservation(visible, unchangedProgram, 'start'), visible)
+  const newSelection = { ...unchangedProgram, command_revision: 24 }
+  assert.equal(commandObservation(visible, newSelection, 'start'), null)
+  assert.equal(commandObservation(visible, { ...unchangedProgram, generation: 'run-b' }, 'start'), null)
+  assert.equal(commandObservation(visible, { ...unchangedProgram, allowed_commands: [] }, 'start'), null)
+  assert.equal(commandObservation(visible, null, 'start'), null)
+})

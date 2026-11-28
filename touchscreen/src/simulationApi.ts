@@ -1,0 +1,248 @@
+export const simulationPath = '/api/v1/simulation'
+
+export type Action = 'select_program' | 'set_load' | 'start' | 'pause' | 'resume' | 'cancel' | 'reset'
+export type Intent =
+  | { action: 'select_program'; program_id: string }
+  | { action: 'set_load'; weight_kg: number }
+  | { action: Exclude<Action, 'select_program' | 'set_load'> }
+
+export interface Program {
+  id: string
+  name: string
+  program: {
+    target_temperature_c: number | null
+    spin_speed_rpm: number
+    rinse_count: number
+    wash_duration_seconds: number
+  }
+}
+
+export interface Fault {
+  code: string
+  source: string
+  stage: string
+  control_phase: string
+  simulated_elapsed_seconds: number
+  sensor: string | null
+}
+
+interface Hazard {
+  code: string
+  source: string
+  sensor: string | null
+}
+
+export interface SimulationSnapshot {
+  generation: string
+  revision: number
+  command_revision: number
+  accepting_commands: boolean
+  mode: 'simulation'
+  hardware_connected: false
+  selected_program: Program | null
+  load_confirmed: boolean
+  load: { weight_kg: number; capacity_kg: number; category: string }
+  allowed_commands: Action[]
+  session_id: string | null
+  cycle: {
+    state: string
+    stage: string
+    control_phase: string
+    readings: {
+      water_temperature_c: number
+      water_level_percent: number
+      spin_speed_rpm: number
+      door_closed: boolean
+      door_locked: boolean
+    }
+    fault: Fault | null
+  }
+  progress: {
+    estimate_status: string
+    estimated_remaining_cycle_seconds: number | null
+    overall_progress_percent: number | null
+    estimated_shutdown_remaining_seconds: number | null
+    shutdown_progress_percent: number | null
+    current_rinse_number: number | null
+    rinses_completed: number
+    total_rinses: number
+  }
+  safety: {
+    state: string
+    reset_eligible: boolean
+    active_hazards: Hazard[]
+    secondary_hazards: Hazard[]
+    blocked_resources: string[]
+    feedback: { samples: { channel: string; health: string; mode: string; age_ticks: number }[] }
+  }
+}
+
+export interface PersistenceHealth {
+  database_available: boolean | null
+  degraded: boolean
+  pending_events: number
+  pending_terminal_outcomes: number
+  dropped_events: number
+  failed_writes: number
+  unconfirmed_terminal_outcomes: number
+  retrying: boolean
+  last_success_utc: string | null
+}
+
+export interface Session {
+  identity: {
+    session_id: string
+    started_at_utc: string
+    program: Program['program']
+    load: SimulationSnapshot['load']
+  }
+  status: string
+  stage: string
+  active_seconds: number
+  paused_seconds: number
+  shutdown_seconds: number
+  latest_progress_percent: number | null
+  rinses_completed: number
+  terminal_at_utc: string | null
+  recovered_at_utc: string | null
+  fault: Fault | null
+}
+
+export interface HistoryPage {
+  items: Session[]
+  limit: number
+  offset: number
+}
+
+interface CommandReceipt {
+  command_id: string
+  generation: string
+  revision: number
+  state: string
+}
+
+export class HttpError extends Error {
+  readonly status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+export async function requestJson<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const timeout = AbortSignal.timeout(4000)
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
+  const response = await fetch(path, { ...options, signal, cache: 'no-store' })
+  if (!response.ok) {
+    const body = await response.json().catch(() => null)
+    throw new HttpError(response.status, body?.error?.message ?? ('HTTP ' + response.status))
+  }
+  return response.json()
+}
+
+export function readSnapshot(payload: unknown): SimulationSnapshot {
+  const value = payload as SimulationSnapshot | null
+  if (
+    !value || value.mode !== 'simulation' || value.hardware_connected !== false
+    || typeof value.generation !== 'string' || value.generation.length === 0
+    || !Number.isSafeInteger(value.revision) || !Number.isSafeInteger(value.command_revision)
+    || value.command_revision < 0 || value.command_revision > value.revision
+    || typeof value.accepting_commands !== 'boolean' || typeof value.load_confirmed !== 'boolean'
+    || !Array.isArray(value.allowed_commands)
+    || typeof value.load?.weight_kg !== 'number' || typeof value.load.category !== 'string'
+    || typeof value.cycle?.state !== 'string' || typeof value.cycle.stage !== 'string'
+    || typeof value.cycle.control_phase !== 'string'
+    || typeof value.cycle.readings?.water_temperature_c !== 'number'
+    || typeof value.cycle.readings.water_level_percent !== 'number'
+    || typeof value.cycle.readings.spin_speed_rpm !== 'number'
+    || typeof value.cycle.readings.door_closed !== 'boolean' || typeof value.cycle.readings.door_locked !== 'boolean'
+    || typeof value.progress?.estimate_status !== 'string' || typeof value.safety?.state !== 'string'
+    || !Array.isArray(value.safety.feedback?.samples) || !Array.isArray(value.safety.active_hazards)
+    || (value.selected_program !== null && (
+      typeof value.selected_program?.name !== 'string' || !value.selected_program.program
+    ))
+  ) {
+    throw new Error('Authoritative simulation status unavailable')
+  }
+  return value
+}
+
+export function commandObservation(
+  visible: SimulationSnapshot | null,
+  latest: SimulationSnapshot | null,
+  action: Action,
+): SimulationSnapshot | null {
+  if (
+    visible && latest && visible.generation === latest.generation
+    && visible.revision >= latest.command_revision
+    && visible.accepting_commands && latest.accepting_commands
+    && visible.allowed_commands.includes(action) && latest.allowed_commands.includes(action)
+  ) {
+    return visible
+  }
+  return null
+}
+
+export function shouldPublish(
+  receivedSequence: number,
+  publishedSequence: number,
+  current: SimulationSnapshot | null,
+  incoming: SimulationSnapshot,
+  retiredGenerations: readonly string[] = [],
+) {
+  return receivedSequence >= publishedSequence && !retiredGenerations.includes(incoming.generation) && (
+    current?.generation !== incoming.generation || incoming.revision >= current.revision
+  )
+}
+
+interface CommandTransport {
+  send: (body: Intent & { command_id: string; generation: string; revision: number }) => Promise<CommandReceipt>
+  status: () => Promise<SimulationSnapshot>
+  receipt: (id: string, generation: string) => Promise<CommandReceipt>
+}
+
+type CommandResult =
+  | { kind: 'busy' }
+  | { kind: 'confirmed' }
+  | { kind: 'rejected' | 'unknown'; message: string }
+
+export class CommandChannel {
+  private inFlight = false
+
+  async issue(
+    intent: Intent,
+    snapshot: SimulationSnapshot,
+    transport: CommandTransport,
+    makeId = () => crypto.randomUUID(),
+  ): Promise<CommandResult> {
+    if (this.inFlight) return { kind: 'busy' }
+    this.inFlight = true
+    try {
+      const { generation, revision } = snapshot
+      const commandId = makeId()
+      let result: CommandResult
+      try {
+        const ack = await transport.send({ ...intent, command_id: commandId, generation, revision })
+        result = ack.command_id === commandId && ack.generation === generation
+          ? { kind: 'confirmed' }
+          : { kind: 'unknown', message: 'Command outcome could not be confirmed.' }
+      } catch (error) {
+        result = error instanceof HttpError && error.status >= 400 && error.status < 500 && error.status !== 408
+          ? { kind: 'rejected', message: error.message }
+          : { kind: 'unknown', message: 'Command outcome is unknown. Check the current machine state.' }
+      }
+
+      const latest = await transport.status().catch(() => null)
+      if (result.kind === 'unknown' && latest?.generation === generation) {
+        const ack = await transport.receipt(commandId, generation).catch(() => null)
+        if (ack?.command_id === commandId && ack.generation === generation) {
+          result = { kind: 'confirmed' }
+        }
+      }
+      return result
+    } finally {
+      this.inFlight = false
+    }
+  }
+}
