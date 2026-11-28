@@ -33,6 +33,7 @@
 - [x] 02.4 Water Filling and Draining
 - [x] 02.5 Water Heating and Motor Simulation
 - [x] 02.6 Washing, Rinsing, and Spinning Cycle Simulation
+- [x] 02.7 Start, Pause, Resume, and Cancel Controls
 
 ### Phase 02.5 Implementation
 
@@ -83,6 +84,31 @@
 - Enter a settled pause after standstill. Freeze normal progress while continuing safety checks. On resume, validate fresh lock, door, load, water, temperature, and motion feedback, then continue the interrupted stage with its remaining budget. An initial-fill pause needs a way to return to `PREPARING` before `READY`.
 - For cancellation, stop and verify standstill, drain only when interlocks allow, then cool and verify release conditions before unlocking and reporting `CANCELLED`. Give shutdown its own bounded deadlines and retain the first fault if any cleanup step fails.
 
+### Phase 02.7 Lifecycle Controls
+
+- Phase 02.6 was committed locally as `88dd44855f1aac55115ddbc7a812abed349ede87` (`Implement complete virtual washing cycle engine`). The push using existing authentication failed with GitHub SSH `Permission denied (publickey)`. The local checkpoint was clean before Phase 02.7. The push remains pending.
+- `WashingCycleEngine` remains the owner of all virtual child operations. A separate `ControlPhase` tracks pausing and the stop, drain, and cool portions of cancellation while preserving the interrupted `CycleStage`. Immutable status exposes command availability, active elapsed and remaining time, paused time, shutdown time, outputs, and the first fault.
+- Start is available from `IDLE`. It validates the program and load and requires independent simulated door-lock feedback. A normal preparing or running cycle accepts pause or cancel. A pending pause accepts cancel, a settled pause accepts resume or cancel, and cancellation accepts no additional control request. Completed, cancelled, and faulted states offer reset, subject to the existing sensor restrictions. Rejected command states preserve the current controller state.
+- Pause inhibits heat and flow immediately. It keeps the lock and uses the motor's existing braking logic and 20-second native stop deadline. A stop already in progress retains its remaining budget. The controller enters `PAUSED` at standstill. The water and heater operations are frozen and cannot emit controller outputs or advance their timers while paused.
+- Resume checks fresh door, lock, load, motion, water, temperature, and leak feedback. It resumes the interrupted stage without clearing rinse or dwell progress. A paused initial fill returns to `PREPARING`. A partial motor ramp restores its elapsed ramp time. A new acquisition of target speed after pausing still uses the original stage budget and counts no dwell until at target.
+- Cancel inhibits heating and filling, then brakes to standstill, drains when interlocks permit, and cools. An active drain retains its native timeout. A fresh water rise during cooling can send the controller back to drain within the same cancellation deadline. `CANCELLED` and simulated lock release require zero RPM, safe water and temperature readings, and no leak. Cancellation is limited to 60 shutdown ticks. Unsafe feedback or a missed deadline latches the first fault and stops the sequence instead of releasing the lock.
+- Each tick counts in exactly one clock while the cycle is active, paused, or shutting down. Active cycle time, stage time, dwell, and suspended child timers freeze. A shutdown tick can spend the remaining stop or drain budget when that operation runs. Safety checks still run. Faulted coast-down can continue with outputs inhibited while the original active and total simulated fault timestamps stay fixed.
+- On Python 3.13.5, the clean Phase 02.6 baseline reported 326 passed and 1 warning in 1.45 seconds. The integration and control suite reported 316 passed in 0.78 seconds. The full regression reported 408 passed and 1 warning in 1.75 seconds. The suite adds 68 controller cases and 14 lifecycle transition cases while retaining the existing assertions. Test runs used isolated SQLite URLs. The baseline and full suites created their SQLite files in temporary directories. The existing Starlette TestClient and pytest-asyncio deprecations remain.
+- The controller uses synchronous single-caller ticks and virtual feedback only. A settled pause stays in effect until a command or safety fault. Cycle state is in memory. Motor direction, persistence, API, kiosk controls, and physical integration remain outside this phase.
+
+### Phase 02.7 Final Engineering Review
+
+- Four regression failures reproduced two defects. When feedback fell below an already satisfied fill or heat target during pause, resume left the output off until the next tick rearmed the child. Resume now rechecks and rearms the necessary operation before replying. It advances no clock, preserves active child timers, and leaves a satisfied target to finish on the next normal tick.
+- Cancellation could advance from draining to cooling, or from cooling back to draining, on the last shutdown tick and then attribute the timeout to the unexecuted phase. A pending phase change now takes effect only within the shutdown budget. On the boundary an observed interlock fault or a native child fault retains priority, and safe completion still succeeds. A shutdown timeout records the phase that processed the final tick.
+- Added 11 bounded cases without changing existing assertions. They cover resume with satisfied and unsatisfied targets, pause after braking has begun, repeated ramp interruption, and cancellation deadline and fault precedence. The integration tests verify command rejection, stable terminal states, every active stage, mutually exclusive outputs, lock and standstill checks, immutable snapshots, and independent controller clocks.
+- On Python 3.13.5, the baseline reported 408 passed and 1 warning in 1.75 seconds. The reproduction run reported 4 failed and 75 passed in 0.43 seconds. After fixes the targeted integration suite reported 327 passed in 0.87 seconds and the full regression reported 419 passed and 1 warning in 1.82 seconds. All runs used isolated temporary SQLite URLs. Baseline and full regression created their databases in temporary directories. Existing Starlette TestClient and pytest-asyncio deprecations remain.
+- The controller uses synchronous virtual sensor samples and one caller. Command availability describes lifecycle eligibility. Accepted commands still validate the latest readings. Terminal progress and fault timestamps stay fixed during simulated coast-down. This review covers virtual safety behavior. Physical actuation, persistence, and frontend controls remain outside this checkpoint.
+
+### Phase 02.8 Countdown Design Notes
+
+- Use the immutable controller snapshot as the only input to a read-only timing projection. Serialize ticks and commands. Freeze the active countdown during pause and show shutdown progress separately. `remaining_cycle_seconds` is the remaining active safety budget. A completion estimate needs additional inputs.
+- Expose the selected program's rinse total and the current stage's dwell, native operation, and shutdown deadlines to the projection. Use the current sensor reading and simulation rates for stages whose duration can be estimated. Report remaining time as uncertain when water, heat, or motion is stalled. Keep countdown and progress calculations separate from actuator control.
+
 ## Next Target
 
-Obtain approval for the Phase 02.6 Git checkpoint. Phase 02.7 covers simulated start, pause, resume, and cancel.
+Approve the staged Phase 02.7 checkpoint. The earlier Phase 02.6 push remains pending. Phase 02.8 covers simulated countdown and progress.

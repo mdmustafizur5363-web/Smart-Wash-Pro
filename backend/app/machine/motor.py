@@ -92,7 +92,7 @@ class MotorSimulationEngine:
         self._state = MotorState.FAULT
         return self._state
 
-    def start(self, target_speed_rpm: int) -> MotorState:
+    def start(self, target_speed_rpm: int, *, ramp_elapsed_seconds: int = 0) -> MotorState:
         if self._state == MotorState.FAULT:
             raise RuntimeError("Motor fault must be reset")
         if self._operation_in_progress:
@@ -105,6 +105,12 @@ class MotorSimulationEngine:
                 f"Motor target must be an integer from 1 to {MAX_MOTOR_SPEED_RPM} RPM"
             )
 
+        if (
+            type(ramp_elapsed_seconds) is not int
+            or not 0 <= ramp_elapsed_seconds < MOTOR_RAMP_TIMEOUT_SECONDS
+        ):
+            raise ValueError("ramp_elapsed_seconds must be within the motor ramp budget")
+
         readings = self._sensors.read()
         fault = self._safety_fault(readings)
         if fault is not None:
@@ -113,7 +119,7 @@ class MotorSimulationEngine:
             return self._set_fault(MotorFault.UNEXPECTED_MOTION)
 
         self._target_speed_rpm = target_speed_rpm
-        self._elapsed_seconds = 0
+        self._elapsed_seconds = ramp_elapsed_seconds
         self._state = MotorState.RAMPING
         return self._state
 

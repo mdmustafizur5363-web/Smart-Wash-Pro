@@ -23,6 +23,7 @@ TRANSITIONS = {
 
     MachineState.PREPARING: {
         MachineEvent.READY: MachineState.RUNNING,
+        MachineEvent.PAUSE_PREPARATION: MachineState.PAUSED,
         MachineEvent.CANCEL: MachineState.CANCELLED,
         MachineEvent.FAULT: MachineState.FAULT,
     },
@@ -36,6 +37,7 @@ TRANSITIONS = {
 
     MachineState.PAUSED: {
         MachineEvent.RESUME: MachineState.RUNNING,
+        MachineEvent.RESUME_PREPARATION: MachineState.PREPARING,
         MachineEvent.CANCEL: MachineState.CANCELLED,
         MachineEvent.FAULT: MachineState.FAULT,
     },

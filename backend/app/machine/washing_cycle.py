@@ -24,6 +24,7 @@ from backend.app.machine.water_management import (
 
 
 COOLING_RATE_C_PER_SECOND = 2.0
+CANCEL_SHUTDOWN_TIMEOUT_SECONDS = 60
 
 
 class CycleStage(StrEnum):
@@ -43,6 +44,22 @@ class CycleStage(StrEnum):
     COMPLETE = "complete"
 
 
+class CycleCommand(StrEnum):
+    START = "start"
+    PAUSE = "pause"
+    RESUME = "resume"
+    CANCEL = "cancel"
+    RESET = "reset"
+
+
+class ControlPhase(StrEnum):
+    NONE = "none"
+    PAUSING = "pausing"
+    CANCELLING_STOP = "cancelling_stop"
+    CANCELLING_DRAIN = "cancelling_drain"
+    CANCELLING_COOL = "cancelling_cool"
+
+
 class CycleFaultCode(StrEnum):
     DOOR_OPEN = "door_open"
     DOOR_UNLOCKED = "door_unlocked"
@@ -56,6 +73,7 @@ class CycleFaultCode(StrEnum):
     INCOMPATIBLE_ACTUATORS = "incompatible_actuators"
     MOTOR_STAGE_TIMEOUT = "motor_stage_timeout"
     TIMEOUT = "cycle_timeout"
+    CANCEL_TIMEOUT = "cancel_timeout"
 
 
 class FaultSource(StrEnum):
@@ -71,6 +89,8 @@ class CycleFault:
     code: CycleFaultCode | WaterFault | HeatingFault | MotorFault
     stage: CycleStage
     elapsed_seconds: int
+    simulated_elapsed_seconds: int
+    control_phase: ControlPhase
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +112,12 @@ class CycleStatus:
     readings: SensorReadings
     outputs: CycleOutputs
     fault: CycleFault | None
+    control_phase: ControlPhase
+    allowed_commands: tuple[CycleCommand, ...]
+    paused_seconds: int
+    shutdown_seconds: int
+    simulated_elapsed_seconds: int
+    remaining_cycle_seconds: int | None
 
 
 _FILL_STAGES = (CycleStage.WASH_FILL, CycleStage.RINSE_FILL)
@@ -132,25 +158,45 @@ class WashingCycleEngine:
         self._stage_started_at = 0
         self._rinses_completed = 0
         self._seconds_at_speed = 0
+        self._control_phase = ControlPhase.NONE
+        self._paused_seconds = 0
+        self._shutdown_seconds = 0
+        self._cancel_started_at = 0
+        self._interrupted_ramp_seconds = 0
 
     @property
     def _active(self) -> bool:
         return self._machine.state in (MachineState.PREPARING, MachineState.RUNNING)
 
     @property
+    def _simulated_elapsed_seconds(self) -> int:
+        return self._elapsed_seconds + self._paused_seconds + self._shutdown_seconds
+
+    def _allowed_commands(self) -> tuple[CycleCommand, ...]:
+        if self._control_phase == ControlPhase.PAUSING:
+            return (CycleCommand.CANCEL,)
+        if self._control_phase != ControlPhase.NONE:
+            return ()
+
+        state = self._machine.state
+        if state == MachineState.IDLE:
+            return (CycleCommand.START,)
+        if self._active:
+            return (CycleCommand.PAUSE, CycleCommand.CANCEL)
+        if state == MachineState.PAUSED:
+            return (CycleCommand.RESUME, CycleCommand.CANCEL)
+        return (CycleCommand.RESET,)
+
+    def _require_command(self, command: CycleCommand) -> None:
+        if command not in self._allowed_commands():
+            raise RuntimeError(f"Cannot {command} cycle in its current state")
+
+    @property
     def status(self) -> CycleStatus:
         readings = self._sensors.read()
-        outputs = CycleOutputs()
-        if self._active and self._interlock_fault(readings) is None:
-            if self._stage in _FILL_STAGES and not readings.spin_speed_rpm:
-                outputs = CycleOutputs(inlet_valve_active=self._water.inlet_valve_active)
-            elif self._stage in _DRAIN_STAGES and not readings.spin_speed_rpm:
-                outputs = CycleOutputs(drain_pump_active=self._water.drain_pump_active)
-            elif self._stage == CycleStage.WASH_HEAT and not readings.spin_speed_rpm:
-                outputs = CycleOutputs(heater_active=self._heater.heater_active)
-            elif self._stage in _MOTOR_STAGES:
-                outputs = CycleOutputs(motor_drive_enabled=self._motor.drive_enabled)
-
+        remaining = None
+        if self._active or self._machine.state == MachineState.PAUSED:
+            remaining = self._program.cycle_timeout_seconds - self._elapsed_seconds
         return CycleStatus(
             state=self._machine.state,
             stage=self._stage,
@@ -159,9 +205,43 @@ class WashingCycleEngine:
             rinses_completed=self._rinses_completed,
             water_target_percent=self._water.target_level,
             readings=readings,
-            outputs=outputs,
+            outputs=self._outputs(readings),
             fault=self._fault,
+            control_phase=self._control_phase,
+            allowed_commands=self._allowed_commands(),
+            paused_seconds=self._paused_seconds,
+            shutdown_seconds=self._shutdown_seconds,
+            simulated_elapsed_seconds=self._simulated_elapsed_seconds,
+            remaining_cycle_seconds=remaining,
         )
+
+    def _outputs(self, readings: SensorReadings) -> CycleOutputs:
+        phase = self._control_phase
+        if phase in (ControlPhase.PAUSING, ControlPhase.CANCELLING_STOP):
+            if self._interlock_fault(readings) is None:
+                return CycleOutputs(motor_drive_enabled=self._motor.drive_enabled)
+            return CycleOutputs()
+        if phase == ControlPhase.CANCELLING_DRAIN:
+            if (
+                not readings.spin_speed_rpm
+                and self._interlock_fault(readings, check_stage=False) is None
+            ):
+                return CycleOutputs(drain_pump_active=self._water.drain_pump_active)
+            return CycleOutputs()
+        if phase != ControlPhase.NONE or not self._active or self._interlock_fault(readings):
+            return CycleOutputs()
+
+        if self._stage in _MOTOR_STAGES:
+            return CycleOutputs(motor_drive_enabled=self._motor.drive_enabled)
+        if readings.spin_speed_rpm:
+            return CycleOutputs()
+        if self._stage in _FILL_STAGES:
+            return CycleOutputs(inlet_valve_active=self._water.inlet_valve_active)
+        if self._stage in _DRAIN_STAGES:
+            return CycleOutputs(drain_pump_active=self._water.drain_pump_active)
+        if self._stage == CycleStage.WASH_HEAT:
+            return CycleOutputs(heater_active=self._heater.heater_active)
+        return CycleOutputs()
 
     def start(self, program: WashingProgram) -> CycleStatus:
         if self._machine.state != MachineState.IDLE:
@@ -182,6 +262,74 @@ class WashingCycleEngine:
             if not self._propagate_child_fault():
                 self._enter(CycleStage.WASH_FILL)
         return self.status
+
+    def pause(self) -> CycleStatus:
+        self._require_command(CycleCommand.PAUSE)
+        if not self._check_control_safety():
+            return self.status
+
+        self._interrupted_ramp_seconds = 0
+        if self._motor.state == MotorState.RAMPING:
+            self._interrupted_ramp_seconds = self._motor.elapsed_seconds
+        self._control_phase = ControlPhase.PAUSING
+        self._motor.stop()
+        self._propagate_child_fault()
+        return self.status
+
+    def resume(self) -> CycleStatus:
+        self._require_command(CycleCommand.RESUME)
+        if not self._check_control_safety():
+            return self.status
+
+        if self._stage in _FILL_STAGES:
+            self._rearm_fill_if_needed()
+        elif self._stage == CycleStage.WASH_HEAT:
+            self._rearm_heat_if_needed()
+        if self._propagate_child_fault():
+            return self.status
+
+        event = MachineEvent.RESUME
+        if self._stage == CycleStage.WASH_FILL:
+            event = MachineEvent.RESUME_PREPARATION
+        self._machine.dispatch(event)
+        if self._stage in _STOP_FOR_STAGE:
+            speed, _ = self._motor_settings()
+            self._motor.start(speed, ramp_elapsed_seconds=self._interrupted_ramp_seconds)
+            self._propagate_child_fault()
+        return self.status
+
+    def cancel(self) -> CycleStatus:
+        self._require_command(CycleCommand.CANCEL)
+        if not self._check_control_safety():
+            return self.status
+
+        self._cancel_started_at = self._shutdown_seconds
+        self._control_phase = ControlPhase.CANCELLING_STOP
+        if self._water.state != WaterState.DRAINING:
+            self._water.stop()
+        self._heater.stop()
+        self._motor.stop()
+        self._propagate_child_fault()
+        return self.status
+
+    def _check_control_safety(self) -> bool:
+        readings = self._sensors.read()
+        if not self._check_interlocks(readings) or not self._check_interrupted_heat(readings):
+            return False
+        if self._motor.state == MotorState.IDLE:
+            self._motor.tick()
+        return not self._propagate_child_fault()
+
+    def _check_interrupted_heat(self, readings: SensorReadings) -> bool:
+        if self._stage == CycleStage.WASH_HEAT and (
+            self._heater.state == HeatingState.HEATING
+            or readings.water_temperature_c < self._heater.target_temperature_c
+        ):
+            fault = self._heater.interlock_fault(readings)
+            if fault is not None:
+                self._trip(FaultSource.HEATER, fault)
+                return False
+        return True
 
     def tick(
         self,
@@ -204,6 +352,17 @@ class WashingCycleEngine:
         if self._machine.state == MachineState.IDLE:
             self._motor.tick()
             self._propagate_child_fault()
+            return self.status
+        if self._control_phase != ControlPhase.NONE:
+            self._shutdown_seconds += 1
+            if self._control_phase == ControlPhase.PAUSING:
+                self._tick_pause(speed_change_available)
+            else:
+                self._tick_cancel(flow_available, speed_change_available)
+            return self.status
+        if self._machine.state == MachineState.PAUSED:
+            self._paused_seconds += 1
+            self._check_control_safety()
             return self.status
         if not self._active:
             return self.status
@@ -236,9 +395,66 @@ class WashingCycleEngine:
                 self._trip(FaultSource.CYCLE, CycleFaultCode.TIMEOUT)
         return self.status
 
+    def _tick_pause(self, speed_change_available: bool) -> None:
+        readings = self._sensors.read()
+        if not self._check_interlocks(readings) or not self._check_interrupted_heat(readings):
+            return
+        state = self._motor.tick(speed_change_available=speed_change_available)
+        if self._propagate_child_fault() or state != MotorState.IDLE:
+            return
+
+        event = MachineEvent.PAUSE
+        if self._machine.state == MachineState.PREPARING:
+            event = MachineEvent.PAUSE_PREPARATION
+        self._machine.dispatch(event)
+        self._control_phase = ControlPhase.NONE
+
+    def _tick_cancel(self, flow_available: bool, speed_change_available: bool) -> None:
+        phase = self._control_phase
+        readings = self._sensors.read()
+        braking = phase == ControlPhase.CANCELLING_STOP and self._motor.state != MotorState.IDLE
+        if not self._check_interlocks(readings, check_stage=braking):
+            return
+        state = self._motor.tick(speed_change_available=speed_change_available)
+        if self._propagate_child_fault():
+            return
+
+        next_phase = None
+        if phase == ControlPhase.CANCELLING_STOP:
+            if state == MotorState.IDLE:
+                next_phase = ControlPhase.CANCELLING_DRAIN
+        elif phase == ControlPhase.CANCELLING_DRAIN:
+            if self._water.state == WaterState.DRAINED and readings.water_level_percent > 0:
+                self._water.start_drain()
+            if self._water.tick(flow_available) == WaterState.DRAINED:
+                next_phase = ControlPhase.CANCELLING_COOL
+        elif phase == ControlPhase.CANCELLING_COOL:
+            if readings.water_level_percent > self._program.max_unlock_water_percent:
+                next_phase = ControlPhase.CANCELLING_DRAIN
+            elif self._safe_for_release(self._cool(readings)):
+                self._sensors.update(door_locked=False)
+                self._machine.dispatch(MachineEvent.CANCEL)
+                self._control_phase = ControlPhase.NONE
+                return
+
+        if self._propagate_child_fault():
+            return
+        if self._shutdown_seconds - self._cancel_started_at >= CANCEL_SHUTDOWN_TIMEOUT_SECONDS:
+            self._trip(FaultSource.CYCLE, CycleFaultCode.CANCEL_TIMEOUT)
+        elif next_phase == ControlPhase.CANCELLING_DRAIN:
+            self._begin_cancel_drain()
+            self._propagate_child_fault()
+        elif next_phase is not None:
+            self._control_phase = next_phase
+
+    def _begin_cancel_drain(self) -> None:
+        if self._water.state != WaterState.DRAINING:
+            self._water.start_drain()
+        self._control_phase = ControlPhase.CANCELLING_DRAIN
+
     def reset(self) -> CycleStatus:
-        if self._machine.state not in (MachineState.FAULT, MachineState.COMPLETED):
-            raise RuntimeError("Only a faulted or completed cycle may be reset")
+        if CycleCommand.RESET not in self._allowed_commands():
+            raise RuntimeError("Only a faulted or completed cycle or a cancelled cycle may be reset")
         readings = self._sensors.read()
         if not self._safe_for_release(readings):
             raise RuntimeError(
@@ -288,12 +504,15 @@ class WashingCycleEngine:
         self._stage_started_at = self._elapsed_seconds
         self._seconds_at_speed = 0
 
-    def _tick_fill(self, flow_available: bool) -> None:
+    def _rearm_fill_if_needed(self) -> None:
         if (
             self._water.state == WaterState.FILLED
             and self._sensors.read().water_level_percent < self._water.target_level
         ):
             self._water.start_fill()
+
+    def _tick_fill(self, flow_available: bool) -> None:
+        self._rearm_fill_if_needed()
         if self._water.tick(flow_available) != WaterState.FILLED:
             return
 
@@ -307,13 +526,16 @@ class WashingCycleEngine:
             next_stage = CycleStage.RINSE_AGITATE
         self._enter(next_stage)
 
-    def _tick_heat(self, heat_available: bool) -> None:
+    def _rearm_heat_if_needed(self) -> None:
         target = self._heater.target_temperature_c
         if (
             self._heater.state == HeatingState.TARGET_REACHED
             and self._sensors.read().water_temperature_c < target
         ):
             self._heater.start(target)
+
+    def _tick_heat(self, heat_available: bool) -> None:
+        self._rearm_heat_if_needed()
         if self._heater.tick(heat_available=heat_available) == HeatingState.TARGET_REACHED:
             self._enter(CycleStage.WASH_AGITATE)
 
@@ -354,15 +576,18 @@ class WashingCycleEngine:
         if stage_seconds >= duration + MOTOR_RAMP_TIMEOUT_SECONDS:
             self._trip(FaultSource.CYCLE, CycleFaultCode.MOTOR_STAGE_TIMEOUT)
 
-    def _tick_cool_down(self, readings: SensorReadings) -> None:
-        if readings.water_temperature_c > self._program.max_unlock_temperature_c:
-            readings = self._sensors.update(
-                water_temperature_c=max(
-                    AMBIENT_TEMPERATURE_C,
-                    readings.water_temperature_c - COOLING_RATE_C_PER_SECOND,
-                )
+    def _cool(self, readings: SensorReadings) -> SensorReadings:
+        if readings.water_temperature_c <= self._program.max_unlock_temperature_c:
+            return readings
+        return self._sensors.update(
+            water_temperature_c=max(
+                AMBIENT_TEMPERATURE_C,
+                readings.water_temperature_c - COOLING_RATE_C_PER_SECOND,
             )
-        if self._safe_for_release(readings):
+        )
+
+    def _tick_cool_down(self, readings: SensorReadings) -> None:
+        if self._safe_for_release(self._cool(readings)):
             self._sensors.update(door_locked=False)
             self._machine.dispatch(MachineEvent.COMPLETE)
             self._set_stage(CycleStage.COMPLETE)
@@ -375,7 +600,9 @@ class WashingCycleEngine:
             and not readings.leakage_detected
         )
 
-    def _interlock_fault(self, readings: SensorReadings) -> CycleFaultCode | None:
+    def _interlock_fault(
+        self, readings: SensorReadings, *, check_stage: bool = True
+    ) -> CycleFaultCode | None:
         if not readings.door_closed:
             return CycleFaultCode.DOOR_OPEN
         if not readings.door_locked:
@@ -388,6 +615,8 @@ class WashingCycleEngine:
             return CycleFaultCode.OVERHEAT
         if not assess_load(readings).load_accepted:
             return CycleFaultCode.INVALID_LOAD
+        if not check_stage:
+            return None
         if (
             self._stage in _AGITATION_STAGES
             and readings.water_level_percent < self._program.min_agitation_water_percent
@@ -405,8 +634,8 @@ class WashingCycleEngine:
             return CycleFaultCode.COMPLETION_WATER_HIGH
         return None
 
-    def _check_interlocks(self, readings: SensorReadings) -> bool:
-        fault = self._interlock_fault(readings)
+    def _check_interlocks(self, readings: SensorReadings, *, check_stage: bool = True) -> bool:
+        fault = self._interlock_fault(readings, check_stage=check_stage)
         if fault is not None:
             self._trip(FaultSource.CYCLE, fault)
             return False
@@ -428,8 +657,12 @@ class WashingCycleEngine:
         source: FaultSource,
         code: CycleFaultCode | WaterFault | HeatingFault | MotorFault,
     ) -> None:
-        self._fault = CycleFault(source, code, self._stage, self._elapsed_seconds)
+        self._fault = CycleFault(
+            source, code, self._stage, self._elapsed_seconds,
+            self._simulated_elapsed_seconds, self._control_phase,
+        )
         self._machine.dispatch(MachineEvent.FAULT)
+        self._control_phase = ControlPhase.NONE
         self._water.stop()
         self._heater.stop()
         self._motor.inhibit_drive()

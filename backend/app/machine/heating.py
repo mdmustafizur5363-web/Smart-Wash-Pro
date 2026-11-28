@@ -61,11 +61,11 @@ class WaterHeatingEngine:
         readings = self._sensors.read()
         return (
             readings.water_temperature_c < self._target_temperature_c
-            and self._safety_fault(readings) is None
+            and self.interlock_fault(readings) is None
         )
 
     @staticmethod
-    def _safety_fault(readings: SensorReadings) -> HeatingFault | None:
+    def interlock_fault(readings: SensorReadings) -> HeatingFault | None:
         if readings.leakage_detected:
             return HeatingFault.LEAKAGE
         if readings.water_level_percent > OVERFLOW_LEVEL:
@@ -97,7 +97,7 @@ class WaterHeatingEngine:
             )
 
         readings = self._sensors.read()
-        fault = self._safety_fault(readings)
+        fault = self.interlock_fault(readings)
         if fault is not None:
             return self._set_fault(fault)
 
@@ -116,7 +116,7 @@ class WaterHeatingEngine:
             return self._state
 
         readings = self._sensors.read()
-        fault = self._safety_fault(readings)
+        fault = self.interlock_fault(readings)
         if fault is not None:
             return self._set_fault(fault)
 
@@ -139,7 +139,7 @@ class WaterHeatingEngine:
         if self._state == HeatingState.FAULT:
             return self._state
         if self._state == HeatingState.HEATING:
-            fault = self._safety_fault(self._sensors.read())
+            fault = self.interlock_fault(self._sensors.read())
             if fault is not None:
                 return self._set_fault(fault)
 
@@ -151,7 +151,7 @@ class WaterHeatingEngine:
             raise RuntimeError("Stop heating first")
         if (
             self._state == HeatingState.FAULT
-            and self._safety_fault(self._sensors.read()) is not None
+            and self.interlock_fault(self._sensors.read()) is not None
         ):
             raise RuntimeError("Unsafe heating sensor condition")
         self._state = HeatingState.IDLE
