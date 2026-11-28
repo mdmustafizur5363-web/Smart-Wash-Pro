@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import TYPE_CHECKING
 
 from backend.app.machine.heating import OVERHEAT_C, HeatingFault, HeatingState, WaterHeatingEngine
 from backend.app.machine.load_detection import MAX_LOAD_KG, assess_load
@@ -21,6 +22,10 @@ from backend.app.machine.water_management import (
     WaterManagementEngine,
     WaterState,
 )
+
+
+if TYPE_CHECKING:
+    from backend.app.machine.cycle_progress import CycleProgress
 
 
 COOLING_RATE_C_PER_SECOND = 2.0
@@ -108,6 +113,7 @@ class CycleStatus:
     elapsed_seconds: int
     stage_elapsed_seconds: int
     rinses_completed: int
+    current_rinse_number: int | None
     water_target_percent: float
     readings: SensorReadings
     outputs: CycleOutputs
@@ -120,6 +126,12 @@ class CycleStatus:
     remaining_cycle_seconds: int | None
 
 
+_RINSE_STAGES = (
+    CycleStage.RINSE_FILL,
+    CycleStage.RINSE_AGITATE,
+    CycleStage.RINSE_STOP,
+    CycleStage.RINSE_DRAIN,
+)
 _FILL_STAGES = (CycleStage.WASH_FILL, CycleStage.RINSE_FILL)
 _DRAIN_STAGES = (CycleStage.WASH_DRAIN, CycleStage.RINSE_DRAIN)
 _AGITATION_STAGES = (
@@ -137,6 +149,14 @@ _AFTER_STOP = {
     CycleStage.SPIN_STOP: CycleStage.COOL_DOWN,
 }
 _MOTOR_STAGES = frozenset(_STOP_FOR_STAGE) | frozenset(_AFTER_STOP)
+
+
+def _motor_target(stage: CycleStage, program: WashingProgram) -> tuple[int, int]:
+    if stage == CycleStage.WASH_AGITATE:
+        return program.wash_speed_rpm, program.wash_duration_seconds
+    if stage == CycleStage.RINSE_AGITATE:
+        return program.rinse_speed_rpm, program.rinse_duration_seconds
+    return program.spin_speed_rpm, program.spin_duration_seconds
 
 
 class WashingCycleEngine:
@@ -157,12 +177,15 @@ class WashingCycleEngine:
         self._elapsed_seconds = 0
         self._stage_started_at = 0
         self._rinses_completed = 0
+        self._current_rinse_number: int | None = None
         self._seconds_at_speed = 0
         self._control_phase = ControlPhase.NONE
         self._paused_seconds = 0
         self._shutdown_seconds = 0
-        self._cancel_started_at = 0
+        self._shutdown_started_at = 0
         self._interrupted_ramp_seconds = 0
+        self._frozen_progress: CycleProgress | None = None
+        self._progress_availability = (True, True, True)
 
     @property
     def _active(self) -> bool:
@@ -203,6 +226,7 @@ class WashingCycleEngine:
             elapsed_seconds=self._elapsed_seconds,
             stage_elapsed_seconds=self._elapsed_seconds - self._stage_started_at,
             rinses_completed=self._rinses_completed,
+            current_rinse_number=self._current_rinse_number,
             water_target_percent=self._water.target_level,
             readings=readings,
             outputs=self._outputs(readings),
@@ -214,6 +238,54 @@ class WashingCycleEngine:
             simulated_elapsed_seconds=self._simulated_elapsed_seconds,
             remaining_cycle_seconds=remaining,
         )
+
+    @property
+    def progress(self) -> "CycleProgress":
+        """Return a read-only forecast from the current serialized controller state."""
+        from backend.app.machine.cycle_progress import EstimateInputs, estimate_progress
+
+        status = self.status
+        flow, heat, speed_change = self._progress_availability
+        return estimate_progress(
+            EstimateInputs(
+                status=status,
+                program=self._program,
+                water_state=self._water.state,
+                water_elapsed=self._water.elapsed_seconds,
+                heater_state=self._heater.state,
+                heater_elapsed=self._heater.elapsed_seconds,
+                motor_state=self._motor.state,
+                motor_elapsed=self._motor.elapsed_seconds,
+                dwell_elapsed=self._seconds_at_speed,
+                shutdown_elapsed=self._shutdown_seconds - self._shutdown_started_at,
+                flow_available=flow,
+                heat_available=heat,
+                speed_change_available=speed_change,
+                safe_to_estimate=self._progress_interlocks_clear(status),
+            ),
+            self._frozen_progress,
+        )
+
+    def _progress_interlocks_clear(self, status: CycleStatus) -> bool:
+        phase = status.control_phase
+        readings = status.readings
+        check_stage = phase in (ControlPhase.NONE, ControlPhase.PAUSING) or (
+            phase == ControlPhase.CANCELLING_STOP and self._motor.state != MotorState.IDLE
+        )
+        if self._interlock_fault(readings, check_stage=check_stage) is not None:
+            return False
+        if readings.spin_speed_rpm and not self._motor.drive_enabled:
+            return False
+        if (
+            phase in (ControlPhase.NONE, ControlPhase.PAUSING)
+            and status.stage == CycleStage.WASH_HEAT
+            and (
+                self._heater.state == HeatingState.HEATING
+                or readings.water_temperature_c < self._heater.target_temperature_c
+            )
+        ):
+            return self._heater.interlock_fault(readings) is None
+        return True
 
     def _outputs(self, readings: SensorReadings) -> CycleOutputs:
         phase = self._control_phase
@@ -268,6 +340,8 @@ class WashingCycleEngine:
         if not self._check_control_safety():
             return self.status
 
+        self._frozen_progress = self.progress
+        self._shutdown_started_at = self._shutdown_seconds
         self._interrupted_ramp_seconds = 0
         if self._motor.state == MotorState.RAMPING:
             self._interrupted_ramp_seconds = self._motor.elapsed_seconds
@@ -292,8 +366,9 @@ class WashingCycleEngine:
         if self._stage == CycleStage.WASH_FILL:
             event = MachineEvent.RESUME_PREPARATION
         self._machine.dispatch(event)
+        self._frozen_progress = None
         if self._stage in _STOP_FOR_STAGE:
-            speed, _ = self._motor_settings()
+            speed, _ = _motor_target(self._stage, self._program)
             self._motor.start(speed, ramp_elapsed_seconds=self._interrupted_ramp_seconds)
             self._propagate_child_fault()
         return self.status
@@ -303,7 +378,9 @@ class WashingCycleEngine:
         if not self._check_control_safety():
             return self.status
 
-        self._cancel_started_at = self._shutdown_seconds
+        if self._frozen_progress is None:
+            self._frozen_progress = self.progress
+        self._shutdown_started_at = self._shutdown_seconds
         self._control_phase = ControlPhase.CANCELLING_STOP
         if self._water.state != WaterState.DRAINING:
             self._water.stop()
@@ -345,6 +422,9 @@ class WashingCycleEngine:
         ):
             if type(available) is not bool:
                 raise ValueError(f"{name} must be boolean")
+
+        if self._active or self._machine.state == MachineState.PAUSED:
+            self._progress_availability = (flow_available, heat_available, speed_change_available)
 
         if self._machine.state == MachineState.FAULT:
             self._motor.tick()
@@ -439,7 +519,7 @@ class WashingCycleEngine:
 
         if self._propagate_child_fault():
             return
-        if self._shutdown_seconds - self._cancel_started_at >= CANCEL_SHUTDOWN_TIMEOUT_SECONDS:
+        if self._shutdown_seconds - self._shutdown_started_at >= CANCEL_SHUTDOWN_TIMEOUT_SECONDS:
             self._trip(FaultSource.CYCLE, CycleFaultCode.CANCEL_TIMEOUT)
         elif next_phase == ControlPhase.CANCELLING_DRAIN:
             self._begin_cancel_drain()
@@ -493,7 +573,7 @@ class WashingCycleEngine:
             assert temperature is not None
             self._heater.start(temperature)
         elif stage in _STOP_FOR_STAGE:
-            speed, _ = self._motor_settings()
+            speed, _ = _motor_target(self._stage, self._program)
             self._motor.start(speed)
         elif stage in _AFTER_STOP:
             self._motor.stop()
@@ -503,6 +583,10 @@ class WashingCycleEngine:
         self._stage = stage
         self._stage_started_at = self._elapsed_seconds
         self._seconds_at_speed = 0
+        if stage == CycleStage.RINSE_FILL:
+            self._current_rinse_number = self._rinses_completed + 1
+        elif stage not in _RINSE_STAGES:
+            self._current_rinse_number = None
 
     def _rearm_fill_if_needed(self) -> None:
         if (
@@ -551,15 +635,8 @@ class WashingCycleEngine:
         )
         self._enter(next_stage)
 
-    def _motor_settings(self) -> tuple[int, int]:
-        if self._stage == CycleStage.WASH_AGITATE:
-            return self._program.wash_speed_rpm, self._program.wash_duration_seconds
-        if self._stage == CycleStage.RINSE_AGITATE:
-            return self._program.rinse_speed_rpm, self._program.rinse_duration_seconds
-        return self._program.spin_speed_rpm, self._program.spin_duration_seconds
-
     def _tick_motor_run(self, readings: SensorReadings, speed_change_available: bool) -> None:
-        speed, duration = self._motor_settings()
+        speed, duration = _motor_target(self._stage, self._program)
         already_at_speed = (
             self._motor.state == MotorState.RUNNING and readings.spin_speed_rpm == speed
         )
