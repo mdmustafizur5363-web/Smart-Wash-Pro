@@ -60,8 +60,62 @@ Development begins with simulated hardware.
 
 ## Development Status
 
-Phase 01 - Project Foundation
+Phase 01 - Project Foundation: Complete
 
-All application features are currently planned.
-Original machine control remains unverified.
-Full thermal drying is a future research objective.
+Phase 02 - Core Backend and Touchscreen UI:
+Implementation, physical touchscreen acceptance, and manual backup recovery are verified.
+First scheduled daily and weekly executions and owner sign-off are pending.
+
+### Verified Features
+
+- Complete virtual washing cycle engine
+- Preset and custom washing programs
+- Automatic and manual water targets
+- Live sensor readings and cycle progress
+- Start, pause, resume and cancel controls
+- Central virtual safety supervision
+- Persistent SQLite washing history
+- Physical touchscreen kiosk operation
+- Automatic backend and kiosk startup
+
+### Engineering Verification - 2026-11-30 (Asia/Dhaka)
+
+- Backend regression: 753 passed, including 39 backup engine tests, with one existing warning
+- Frontend regression: 18 passed
+- Basic touchscreen acceptance: 8/8 passed
+- Custom Wash acceptance: 16/16 passed
+- TypeScript and ESLint: passed
+- SQLite integrity: passed
+- NVMe migration: successful
+- NVMe-only boot with optional backup mount, missing-card protection, and card reinsertion: passed
+- Production persistence and manual backup restore: passed
+- Daily and weekly timers: enabled and validated; actual scheduled execution pending
+
+### Current Infrastructure
+
+- Raspberry Pi 5 8GB
+- KIOXIA 256GB NVMe SSD
+- Original 64GB microSD repurposed as dedicated ext4 backup storage at `/mnt/bravion-backup`
+- Verified original bootable microSD image preserved on the Pi and independently on Windows
+- Raspberry Pi OS Lite 64-bit
+- Python 3.13.5
+- FastAPI and React TypeScript
+- SQLite asynchronous persistence
+- Local API: 127.0.0.1:8080
+
+### Backup and Recovery
+
+Daily SQLite snapshots are scheduled for 03:00 and weekly project backups for Friday 04:00 in `Asia/Dhaka`. Both timers are persistent. Production retention is dry-run only. See the [backup engine and restore runbook](docs/BRAVION_BACKUP_ENGINE.md), [optional-mount acceptance](docs/BRAVION_OPTIONAL_MOUNT_ACCEPTANCE.md), and [Phase 02 closure review](docs/PROGRESS.md#phase-02-closure-review).
+
+### Next Phase
+
+Phase 03 - ESP32 and Sensor Integration
+
+Requires completion of the outstanding Phase 02 acceptance items, a verified final checkpoint, and explicit owner approval.
+
+### Current Limitations
+
+All machine control remains simulation-only.
+Physical hardware integration is unverified.
+AI, camera, voice and dosing remain planned.
+Full thermal drying remains a research objective.

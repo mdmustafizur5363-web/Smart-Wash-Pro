@@ -1,0 +1,27 @@
+[Unit]
+Description=BRAVION verified %i backup
+After=local-fs.target
+RequiresMountsFor=/mnt/bravion-backup
+
+[Service]
+Type=oneshot
+User=admin
+Group=admin
+UMask=0077
+WorkingDirectory=/home/admin/projects/smart-wash-pro
+ExecStart=/usr/bin/python3 -B /home/admin/projects/smart-wash-pro/scripts/bravion_backup.py %i --retention dry-run
+TimeoutStartSec=15min
+MemoryMax=512M
+Nice=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=-/mnt/bravion-backup
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX
+StandardOutput=journal
+StandardError=journal

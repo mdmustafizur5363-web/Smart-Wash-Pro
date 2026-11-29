@@ -308,6 +308,82 @@ The feedback modes, ages, response and timeout thresholds are properties of this
 - Final isolated backend runs reported 74 targeted tests in 19.41 seconds and 714 full regression tests in 25.81 seconds, each with one existing warning. All 18 frontend tests, TypeScript and ESLint passed. The isolated Vite production build took 1.72 seconds. At 1024×600, Chromium touch emulation verified validation, a superseded Start confirmation, a fresh confirmation, the Cancel dialog, pause/resume, normal completion and history. Checked controls were at least 44×44 CSS pixels without viewport overflow.
 - Thermal mixing during inlet fill remains unmodeled. Wash and rinses share one fill target. All parameter and timing limits are simulation-only. Physical touchscreen acceptance remains part of a separately approved deployment.
 
-## Next Target
+## Historical Next Target - Before Live Acceptance
 
 Obtain separate approval to deploy the combined measured-versus-target and Custom Wash release. Use the prepared release and e392096 rollback pair, make a fresh offline SQLite backup, then perform the documented backend and kiosk acceptance checks. The live deployment remains at `e392096751a568b93c1e7a1adf103b20e432833b`.
+
+## Phase 02.13 Live Acceptance and NVMe Migration
+
+### 2026-11-29 Engineering Verification
+
+- Migrated Raspberry Pi OS and Smart Wash Pro from
+  the original 64GB microSD to KIOXIA 256GB NVMe SSD.
+- Successfully verified NVMe root and boot partitions.
+- EEPROM boot order configured to 0xf416.
+- Original microSD preserved as a recovery backup.
+- NVMe root filesystem: 234 GiB.
+- Available storage at verification: 215 GiB.
+- Backend and touchscreen kiosk automatically start
+  after reboot.
+- Backend remains bound to 127.0.0.1:8080.
+- SQLite integrity check returned ok.
+- Persistence health reported zero failed writes,
+  dropped events and unconfirmed terminal outcomes.
+- Backend regression: 714 passed, 1 existing warning.
+- Backend tests used an isolated temporary SQLite database.
+- Frontend regression: 18 passed, zero failures.
+- Application and Vite TypeScript checks passed.
+- ESLint passed.
+- Basic physical touchscreen acceptance: 8/8 passed.
+- Custom Wash physical touchscreen acceptance: 16/16 passed.
+- Verified custom program configuration, load confirmation,
+  measured and target values, pause/resume, cycle completion,
+  virtual door release and persisted custom water metadata.
+- Restored the live repository to the main branch at
+  4aa38ca184d4a2410a3516e6aefa8d10f78b1961.
+- Preserved all previous deployment worktrees.
+- Backend and kiosk services remained active.
+
+### Remaining Limitations
+
+- All machine-control verification is simulation-only.
+- Physical washing machine hardware remains disconnected.
+- AI, camera, voice and automatic dosing are not implemented.
+- Existing dependency deprecation warnings remain.
+- Exact deployed frontend build provenance has not been
+  independently verified against the source revision.
+- A verified external backup was required at this migration checkpoint. Its later verification is recorded below.
+
+## Phase 02 Closure Review
+
+### Completed Acceptance
+
+- Application implementation remains deployed at `4aa38ca184d4a2410a3516e6aefa8d10f78b1961`. Previous physical touchscreen checks passed 24/24 (8 basic and 16 Custom Wash). At final closure review, backend regression on disposable SQLite passed 740 tests with one existing warning, including 26 backup tests. The retention and failure subset passed 6 tests on disposable fixtures. Frontend passed 18 tests, TypeScript and ESLint passed, and systemd templates validated on version 257.
+- A controlled Quick Cold write persisted engineering session `f0173fa7-ce1c-40f4-87ba-aeb3dbf97ec4`, now completed with 23 applied events. SQLite holds 7 sessions, 257 events and 2 custom-wash records. Integrity and foreign keys passed. The worker reported `database_available=true` after the write with all queues and failure counters at zero. After a later reboot the flag returned to its unset value until another write, while SQLite health remained connected.
+- The Pi booted from NVMe with the optional card absent; normal backend and kiosk startup was verified. The one missing-card service test stopped on the five-second UUID device dependency timeout before engine start. The protected NVMe fallback directory stayed empty and non-writable. After reinsertion, systemd mounted the original `BRAVION_BACKUP` card automatically. See [optional-mount evidence](BRAVION_OPTIONAL_MOUNT_ACCEPTANCE.md).
+- Production manual daily, weekly and release backups were restored in isolation, including Git bundles, live touchscreen assets, source, configuration and rollback artifacts. The isolated restored backend passed 15 tests with one existing warning. The later manual daily recovery backup independently passed journal, manifest, SQLite and ownership checks and contains the engineering session. Earlier backup manifests and the Pi and Windows recovery image hashes still match.
+- Persistent timers are enabled for daily 03:00 and Friday 04:00 `Asia/Dhaka`. Installation and calendar mapping passed. The verified manual recovery run is separate from scheduled acceptance.
+- The registry engine passed 39 backup tests, including an 18-test protection and retention subset, and the complete isolated backend suite passed 753 tests with one existing warning. The three approved checkpoints were then protected in production under the shared backup lock. Registry permissions and hashes and read-only dry-run previews passed. The installed unit remains dry-run and no production job was started for this deployment. See the [registry deployment and rollback evidence](BRAVION_BACKUP_ENGINE.md#protected-checkpoint-registry).
+
+### Pending Sign-off and Risks
+
+- Verify the first genuine scheduled daily and weekly invocations using timer, journal and published snapshot evidence. Leave retention in dry-run. The protected registry is deployed and excludes the three engineering checkpoints from the existing 30-day daily and 56-day weekly policy. Review genuine scheduled dry-run evidence and the exact remaining candidates before requesting approval to enable deletion.
+- The original OS image was verified for compressed checksum, decompressed byte count and source hash, MBR layout and independent Windows copy. No restoration to a physical card or boot of a reimaged card was tested. Test that only with a separately approved spare destination and explicit device identity checks.
+- The external copy covers the earlier verified Phase 02 and OS-image checkpoints. Refresh the external release backup after the reviewed closure commit. SD capacity and errors require monitoring. Production build bytes match the archived release and live service, but source rebuild reproducibility is not an acceptance claim. Dependency warnings and simulation-only hardware limits remain.
+- The card-absent boot log also contained unrelated wireless, udev and netplan file-permission warnings. No failed systemd units or application health failures were recorded. Review host warning remediation separately from this checkpoint.
+- Phase 02 is ready for owner review, with scheduled execution, final Git checkpoint and external refresh still open. It is not signed off as closed.
+
+### Proposed Git and External Backup Checkpoint
+
+1. After reviewing scheduled execution evidence, obtain approval to stage only the four edited project documents, five BRAVION acceptance/runbook documents, backup engine and automated tests (with the reviewed registry candidate), and the three reviewed unit templates. The proposed set remains 14 paths. Review `git diff --cached --check` and the staged files, excluding private settings, the runtime registry and its draft, databases, archives, generated builds, runtime logs and owner-terminal helpers. Proposed commit subject: `Add BRAVION backup automation and Phase 02 acceptance evidence`.
+2. Create one separately approved final release checkpoint tied to the resulting commit. Verify its manifest, SQLite records, Git recovery, source and production build in isolation. Copy that checkpoint to an owner-approved independent Windows destination and compare every SHA-256. Keep the existing verified external backups. Request separate approval before pushing to GitHub.
+
+## Upcoming Phase 03 - ESP32 and Sensor Integration
+
+Begin with isolated low-voltage bench testing,
+sensor calibration and communication design.
+This requires Phase 02 sign-off, final verified recovery checkpoint,
+an agreed ESP32 and sensor bench test checklist, and explicit owner approval.
+Preserve original factory safety mechanisms.
+No physical washing machine actuator control
+without separate engineering verification and approval.

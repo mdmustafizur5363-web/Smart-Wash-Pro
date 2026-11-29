@@ -1,6 +1,6 @@
 # Development Roadmap
 
-- [ ] Phase 01 - Project Foundation
+- [x] Phase 01 - Project Foundation
 - [ ] Phase 02 - Core Backend and Touchscreen UI
 - [ ] Phase 03 - ESP32 and Sensor Integration
 - [ ] Phase 04 - Bengali and English Voice Assistant
@@ -12,6 +12,18 @@
 - [ ] Phase 10 - Android Mobile Application
 - [ ] Phase 11 - Analytics and Maintenance
 - [ ] Phase 12 - Optimization and Final Testing
+
+## Phase 02 Closure Gates
+
+- [x] Simulator, backend and physical touchscreen functional acceptance
+- [x] Production SQLite write persistence and history preservation
+- [x] Optional NVMe-only boot, missing-card rejection and reinsertion recovery
+- [x] Manual daily, weekly and release backup creation and isolated recovery
+- [x] Persistent timer deployment and calendar validation
+- [ ] First actual scheduled daily and weekly backup acceptance
+- [ ] Owner review, final Git checkpoint and independent release backup refresh
+
+Retention deletion remains deferred pending separate approval. Recovery image restoration to a spare physical card has not been tested. See [Phase 02 closure review](PROGRESS.md#phase-02-closure-review). Phase 03 begins only after owner approval and is limited initially to an isolated low-voltage sensor bench with no washer actuator control.
 
 ## Development Rules
 

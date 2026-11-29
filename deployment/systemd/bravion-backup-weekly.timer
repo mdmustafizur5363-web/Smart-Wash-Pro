@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly BRAVION project backup
+
+[Timer]
+OnCalendar=Fri *-*-* 04:00:00 Asia/Dhaka
+Persistent=true
+Unit=bravion-backup@weekly.service
+
+[Install]
+WantedBy=timers.target
