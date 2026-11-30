@@ -12,20 +12,36 @@ from backend.app.core.database import (
 
 from backend.app.api.hardware import router as hardware_router
 from backend.app.api.simulation import router as simulation_router
+from backend.app.api.shutdown import router as shutdown_router
 from backend.app.core.exceptions import register_exception_handlers
 from backend.app.core.config import settings
 from backend.app.services.simulation_lifecycle import launch_simulation
+from backend.app.services.shutdown import HANDOFF_SOCKET, ShutdownCoordinator
 from backend.app.services.system_health import get_system_health
+from scripts.shutdown_credential import load_credential
+
+
+REPLAY_RUNTIME = HANDOFF_SOCKET.parent
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     async with launch_simulation(engine) as running:
         app.state.simulation = running
+        credential = load_credential()
+        coordinator = ShutdownCoordinator(running, check_database) if credential else None
+        app.state.kiosk_shutdown_credential = credential
+        app.state.kiosk_replay_directory = REPLAY_RUNTIME
+        app.state.system_shutdown = coordinator
         try:
             yield
         finally:
+            if coordinator is not None:
+                await coordinator.close()
             del app.state.simulation
+            del app.state.kiosk_shutdown_credential
+            del app.state.kiosk_replay_directory
+            del app.state.system_shutdown
 
 
 app = FastAPI(
@@ -112,6 +128,7 @@ async def database_health():
 
 app.include_router(hardware_router)
 app.include_router(simulation_router)
+app.include_router(shutdown_router)
 
 
 register_exception_handlers(app)

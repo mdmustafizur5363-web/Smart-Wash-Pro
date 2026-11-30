@@ -378,6 +378,51 @@ Obtain separate approval to deploy the combined measured-versus-target and Custo
 1. After reviewing scheduled execution evidence, obtain approval to stage only the four edited project documents, five BRAVION acceptance/runbook documents, backup engine and automated tests (with the reviewed registry candidate), and the three reviewed unit templates. The proposed set remains 14 paths. Review `git diff --cached --check` and the staged files, excluding private settings, the runtime registry and its draft, databases, archives, generated builds, runtime logs and owner-terminal helpers. Proposed commit subject: `Add BRAVION backup automation and Phase 02 acceptance evidence`.
 2. Create one separately approved final release checkpoint tied to the resulting commit. Verify its manifest, SQLite records, Git recovery, source and production build in isolation. Copy that checkpoint to an owner-approved independent Windows destination and compare every SHA-256. Keep the existing verified external backups. Request separate approval before pushing to GitHub.
 
+### First Scheduled Daily Backup
+
+- The first genuine scheduled daily backup ran at 2026-11-30 03:00:18 Asia/Dhaka (`daily-20261129T210018Z-f4587dcf4628468f8e262afc21653272`). Manifest, payload, snapshot integrity, foreign keys, the 7/257/2 rows, private permissions and all three protected checkpoints verified. Retention reported dry-run with no candidates. The first scheduled weekly run remains pending for 2026-12-04 04:00 Asia/Dhaka.
+
+## BRAVION Touchscreen Shutdown Feature
+
+### Design and Hardening
+
+- The kiosk authenticates shutdown requests with a root-provisioned HMAC key delivered by `LoadCredential`. The launcher enrolls one kiosk tab over Chromium's anonymous DevTools pipe and injects short-lived, endpoint- and boot-bound proofs. No credential appears in a URL, command line, browser storage or log. Action proofs are claimed once, so a used proof is rejected even after a backend restart.
+- The backend takes the simulation reservation and the shared backup lock, then hands the verified lock to a fixed root helper through `smart-wash-pro-poweroff.service`, which Polkit allows only for the backend unit. The helper creates a boot-local inhibit, rechecks the live backend through a pidfd, syncs, and queues poweroff only after a fresh safe response. The simulator and backup engine honor the inhibit independently of the backend process.
+- The backup engine change (`9d70b39d…`) adds only the poweroff-inhibit check to the shared lock and preserves registry enforcement and dry-run retention.
+
+### Kiosk Startup Investigation
+
+- The first production deployment rolled back because the kiosk session exited before authenticated readiness. Disposable PTY fixtures reproduced the cause: `Type=exec` combined with the inherited `ExecStartPost` VT switch and `TTYVHangup` killed the main process (exec-post 0/4 completed; simple-pre 4/4).
+- The corrected drop-in uses `Type=simple`, `ExecStartPre=+/usr/bin/chvt 2` and an empty `ExecStartPost`, and inherits the Phase 02 TTY protections.
+- A single watchdog-protected live tty2 diagnostic with a synthetic server and credential observed seat, DRM, Wayland, the DevTools pipe and tab enrollment, with first authenticated readiness at 1,454 ms. The second authenticated response is inferred from the wait-loop exit rather than directly observed. The run ended in a harness teardown timeout: `dbus-run-session` exits on SIGTERM without forwarding it, and the probe's pipe close then blocked. The probe teardown was corrected and verified in isolated fixtures, and the original kiosk was restored automatically.
+
+### Production Deployment
+
+- Release candidate RC-YRBc3g changed only the kiosk drop-in relative to the reviewed PIDFD candidate.
+- Deployment attempt 1 passed archive validation, the SQLite checks, the guardian flock, the PIDFD Polkit checks (1 allowed, 4 denied) and the kiosk access probe (200, and 403 for an ordinary request). It then rolled back automatically at the final browser verifier with `AssertionError: 0`. Chromium rewrites its process title into one space-joined `/proc/<pid>/cmdline` field, so the exact NUL-separated token search found no browser.
+- Revision r2 corrected only that verifier. It tokenizes rewritten titles and independently requires:
+  - the `/usr/lib/chromium/chromium` executable;
+  - a `/usr/bin/python3*` launcher parent inside the kiosk cgroup;
+  - fd 3/4 anonymous pipe peers held by the launcher.
+
+  All previous assertions are retained.
+- r2 (helper `720f1d96…`, payload `ce4ef75f…`, unchanged from attempt 1) deployed on 2026-11-30 at 01:53 UTC. It verified browser PID 95826, enrolled by launcher PID 95825.
+
+### Verification and Acceptance
+
+- The backend regression passed 801 tests with one existing warning. The shutdown, handoff and backup targeted suite passed 87 tests. Frontend checks passed: 18 Node tests, TypeScript, ESLint, an isolated Vite build byte-identical to the payload build, and Chromium UI acceptance. The deployment helper suite passed 74 tests. systemd 257 `verify` passed. The 42-file pre-deployment baseline (37 backend Python files, 4 build files, 1 backup engine) matched 42/42.
+- The final production preflight passed 52/52. Independent post-deployment verification confirmed the application and system file checksums, the effective lifecycle, credential metadata, the idle simulator, drained persistence, the backup mount, the registry, dry-run retention and complete maintenance cleanup.
+- Physical acceptance:
+  - pre snapshot 20/20;
+  - touchscreen Cancel sent no action request;
+  - the confirmed touchscreen shutdown produced exactly one `POST /api/v1/system/shutdown` (HTTP 202) and one poweroff handoff, with no handoff failure and no backup job;
+  - after power-on, post-boot acceptance passed 22/22 on new boot `7e37a239-0d85-4528-aa83-4e0a3c031cf3`, with no stale inhibit, healthy backend and kiosk, kiosk authenticated readiness 1.9 s after kiosk start, SQLite integrity with history preserved (7/257/2), card, registry, dry-run and active timers.
+- Limitations:
+  - The journal is volatile. The shutdown sequence after sshd stopped is not in the evidence, and the final hardware halt was confirmed by owner observation.
+  - The Pi 5 RTC has no backup battery. The clock was about 4 minutes stale until NTP synchronization, so offline boots run on a stale clock.
+  - Production remains simulation-only.
+- See [BRAVION_TOUCHSCREEN_SHUTDOWN.md](BRAVION_TOUCHSCREEN_SHUTDOWN.md) and [BRAVION_SHUTDOWN_ACCEPTANCE.md](BRAVION_SHUTDOWN_ACCEPTANCE.md). Private evidence remains outside Git.
+
 ## Upcoming Phase 03 - ESP32 and Sensor Integration
 
 Begin with isolated low-voltage bench testing,

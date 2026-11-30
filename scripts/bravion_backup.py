@@ -29,6 +29,7 @@ DEVICE = '/dev/mmcblk0p1'
 UUID = 'bf4141c2-901d-437e-a1cb-2c71eb373228'
 REPO = Path('/home/admin/projects/smart-wash-pro')
 DEPLOYMENT = Path('/home/admin/smart-wash-pro-deployment')
+POWEROFF_INHIBIT = Path('/run/bravion-poweroff/inhibit')
 KINDS = {'daily': 'database', 'weekly': 'projects', 'release': 'releases'}
 KEEP_DAYS = {'daily': 30, 'weekly': 56}
 ENGINE = 'bravion-engine-v1'
@@ -173,8 +174,18 @@ def file_at(parent: int, name: str, *, write: bool = False, private: bool = True
         os.close(descriptor)
 
 
+def poweroff_inhibited() -> bool:
+    try:
+        POWEROFF_INHIBIT.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
 @contextmanager
-def backup_lock(root: int) -> Iterator[None]:
+def backup_lock(root: int) -> Iterator[int]:
     descriptor = os.open('.bravion-backup.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
                          0o600, dir_fd=root)
     try:
@@ -186,7 +197,9 @@ def backup_lock(root: int) -> Iterator[None]:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise BackupError('Another backup is running') from error
-        yield
+        if poweroff_inhibited():
+            raise BackupError('System poweroff is in progress')
+        yield descriptor
     finally:
         os.close(descriptor)
 

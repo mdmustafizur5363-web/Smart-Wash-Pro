@@ -1,0 +1,11 @@
+polkit.addRule(function (action, subject) {
+    if (action.id !== "org.freedesktop.systemd1.manage-units" ||
+        action.lookup("unit") !== "smart-wash-pro-poweroff.service" ||
+        action.lookup("verb") !== "start") {
+        return;
+    }
+    if (subject.user === "admin" && subject.system_unit === "smart-wash-pro.service" && subject.no_new_privileges) {
+        return polkit.Result.YES;
+    }
+    return polkit.Result.NO;
+});

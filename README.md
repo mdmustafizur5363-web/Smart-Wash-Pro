@@ -63,8 +63,9 @@ Development begins with simulated hardware.
 Phase 01 - Project Foundation: Complete
 
 Phase 02 - Core Backend and Touchscreen UI:
-Implementation, physical touchscreen acceptance, and manual backup recovery are verified.
-First scheduled daily and weekly executions and owner sign-off are pending.
+Conditionally signed off by the owner. Implementation, physical touchscreen acceptance, manual backup recovery,
+the first scheduled daily backup and the touchscreen system shutdown feature are verified.
+The first scheduled weekly backup acceptance is pending (2026-12-04 04:00 Asia/Dhaka).
 
 ### Verified Features
 
@@ -77,6 +78,20 @@ First scheduled daily and weekly executions and owner sign-off are pending.
 - Persistent SQLite washing history
 - Physical touchscreen kiosk operation
 - Automatic backend and kiosk startup
+- Secure touchscreen system shutdown with kiosk-only HMAC authorization, guarded poweroff handoff and boot recovery (physically accepted)
+
+### Touchscreen Shutdown Acceptance - 2026-11-30
+
+- Backend regression: 801 passed, with one existing warning
+- Frontend regression: 18 passed; TypeScript, ESLint and Chromium UI acceptance passed
+- Deployment helper regression: 74 passed
+- Final production preflight: 52/52 passed
+- Physical shutdown: exactly one accepted shutdown request (HTTP 202) and one poweroff handoff
+- Post-boot acceptance: 22/22 passed on new boot `7e37a239-0d85-4528-aa83-4e0a3c031cf3`
+- Washing history preserved: 7 sessions, 257 events and 2 custom-wash records
+- Production remains simulation-only; backup infrastructure healthy with retention dry-run
+
+See the [shutdown design](docs/BRAVION_TOUCHSCREEN_SHUTDOWN.md) and [acceptance record](docs/BRAVION_SHUTDOWN_ACCEPTANCE.md).
 
 ### Engineering Verification - 2026-11-30 (Asia/Dhaka)
 
@@ -89,7 +104,7 @@ First scheduled daily and weekly executions and owner sign-off are pending.
 - NVMe migration: successful
 - NVMe-only boot with optional backup mount, missing-card protection, and card reinsertion: passed
 - Production persistence and manual backup restore: passed
-- Daily and weekly timers: enabled and validated; actual scheduled execution pending
+- Daily and weekly timers: enabled and validated; first scheduled daily backup passed; first scheduled weekly run pending
 
 ### Current Infrastructure
 
@@ -111,7 +126,7 @@ Daily SQLite snapshots are scheduled for 03:00 and weekly project backups for Fr
 
 Phase 03 - ESP32 and Sensor Integration
 
-Requires completion of the outstanding Phase 02 acceptance items, a verified final checkpoint, and explicit owner approval.
+Phase 03.1 begins with an isolated low-voltage ESP32-S3 bench (identification, build-only toolchain and USB enumeration), with explicit owner approval for each hardware gate. No washer connection.
 
 ### Current Limitations
 
@@ -119,3 +134,5 @@ All machine control remains simulation-only.
 Physical hardware integration is unverified.
 AI, camera, voice and dosing remain planned.
 Full thermal drying remains a research objective.
+The system journal is volatile, so logs from a previous boot are not retained; final hardware halt after a touchscreen shutdown is confirmed by physical observation.
+The Raspberry Pi 5 RTC has no backup battery; after power loss the clock is stale until NTP synchronization, which affects offline backup scheduling and log timestamps (kiosk proofs use monotonic time and are unaffected).

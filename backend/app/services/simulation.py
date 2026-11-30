@@ -35,6 +35,7 @@ from backend.app.machine.water_management import (
 )
 from backend.app.wash_sessions.recorder import RecordedWashingCycle
 from backend.app.wash_sessions.worker import SessionPersistenceWorker
+from scripts.bravion_backup import poweroff_inhibited
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,6 +202,7 @@ class SimulationRuntime:
         self._lock = asyncio.Lock()
         self._generation = uuid4()
         self._accepting = True
+        self._poweroff_pending = False
         self._revision = 0
         self._command_revision = 0
         self._selected: ProgramOption | None = None
@@ -215,7 +217,7 @@ class SimulationRuntime:
 
     def _start_blocker(self, cycle: CycleStatus, safety: SafetyStatus, load: LoadAssessment) -> StartBlocker | None:
         readings = cycle.readings
-        if not self._accepting:
+        if not self._accepting or self._poweroff_pending or poweroff_inhibited():
             return StartBlocker("SIMULATION_STOPPED", "Wait for the simulation to become ready.")
         if CycleCommand.START not in cycle.allowed_commands:
             return StartBlocker("WASH_NOT_IDLE", "Finish or reset the current wash before starting another one.")
@@ -241,7 +243,8 @@ class SimulationRuntime:
         load = assess_load(cycle.readings)
         start_blocker = self._start_blocker(cycle, safety, load)
         available: list[SetupAction | CycleCommand] = []
-        if self._accepting:
+        accepting = self._accepting and not self._poweroff_pending and not poweroff_inhibited()
+        if accepting:
             if cycle.state == MachineState.IDLE:
                 available.extend((SetupAction.SELECT_PROGRAM, SetupAction.SET_LOAD, SetupAction.CONFIGURE_CUSTOM))
             available.extend(
@@ -250,7 +253,7 @@ class SimulationRuntime:
                 and (command != CycleCommand.RESET or safety.reset_eligible)
             )
         return SimulationSnapshot(
-            self._generation, self._revision, self._command_revision, self._accepting,
+            self._generation, self._revision, self._command_revision, accepting,
             self._selected, self._load_confirmed, load, tuple(available), self._cycle.session_id,
             cycle, self._cycle.progress, safety, start_blocker,
             resolve_fill_target(load) if self._load_confirmed and load.load_accepted else None,
@@ -282,7 +285,7 @@ class SimulationRuntime:
                 if request != retained[0]:
                     raise AppError("COMMAND_CONFLICT", "Command ID already used for another request", 409)
                 return retained[1]
-            if not self._accepting:
+            if not self._accepting or self._poweroff_pending or poweroff_inhibited():
                 raise AppError("SIMULATION_STOPPED", "Simulation is shutting down", 503)
             if not self._command_revision <= request.revision <= self._revision:
                 raise AppError("STALE_SNAPSHOT", "Refresh the simulation before issuing a command", 409)
@@ -299,6 +302,36 @@ class SimulationRuntime:
             if len(self._receipts) > self._capacity:
                 self._receipts.popitem(last=False)
             return receipt
+
+    async def reserve_poweroff(self) -> None:
+        async with self._lock:
+            if not self._accepting or self._poweroff_pending or poweroff_inhibited():
+                raise AppError("SHUTDOWN_IN_PROGRESS", "Shutdown is already in progress.", 409)
+            self._check_poweroff_outputs()
+            self._poweroff_pending = True
+            self._publish(command=True)
+
+    async def verify_poweroff(self) -> None:
+        async with self._lock:
+            if not self._accepting or not self._poweroff_pending:
+                raise AppError("SHUTDOWN_UNAVAILABLE", "The shutdown reservation was lost.", 503)
+            self._check_poweroff_outputs()
+
+    def _check_poweroff_outputs(self) -> None:
+        cycle = self._cycle.status
+        if cycle.state != MachineState.IDLE or self._cycle.session_id is not None:
+            raise AppError("WASH_ACTIVE", "Return the washer to Standby before shutting down.", 409)
+        outputs = cycle.outputs
+        readings = cycle.readings
+        if (outputs.inlet_valve_active or outputs.drain_pump_active or outputs.heater_active
+            or outputs.motor_drive_enabled or readings.door_locked or readings.spin_speed_rpm != 0
+            or readings.water_level_percent != 0 or cycle.fault or self._cycle.safety.active_hazards):
+            raise AppError("UNSAFE_OUTPUTS", "The virtual washer must be stopped, drained and unlocked.", 409)
+
+    async def release_poweroff(self) -> None:
+        async with self._lock:
+            self._poweroff_pending = False
+            self._publish(command=True)
 
     def _apply(self, request: SimulationCommand, status: SimulationSnapshot) -> None:
         if isinstance(request, SelectProgram):

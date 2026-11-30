@@ -20,8 +20,16 @@
 - [x] Optional NVMe-only boot, missing-card rejection and reinsertion recovery
 - [x] Manual daily, weekly and release backup creation and isolated recovery
 - [x] Persistent timer deployment and calendar validation
-- [ ] First actual scheduled daily and weekly backup acceptance
+- [x] First actual scheduled daily backup acceptance (2026-11-30 03:00 Asia/Dhaka)
+- [ ] First actual scheduled weekly backup acceptance (pending 2026-12-04 04:00 Asia/Dhaka)
+- [x] Touchscreen system shutdown feature: deployment, physical shutdown and boot recovery accepted (2026-11-30)
 - [ ] Owner review, final Git checkpoint and independent release backup refresh
+
+## Maintenance Backlog (not started)
+
+- [ ] Raspberry Pi 5 RTC backup battery for reliable offline timekeeping
+- [ ] Persistent journald with bounded storage usage, so previous-boot logs survive restarts
+- [ ] Owner-approved cleanup of the synthetic tty2 diagnostic credential and obsolete temporary runtime artifacts
 
 Retention deletion remains deferred pending separate approval. Recovery image restoration to a spare physical card has not been tested. See [Phase 02 closure review](PROGRESS.md#phase-02-closure-review). Phase 03 begins only after owner approval and is limited initially to an isolated low-voltage sensor bench with no washer actuator control.
 

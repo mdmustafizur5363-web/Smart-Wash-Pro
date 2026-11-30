@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import './App.css'
 import { CustomWashSetup } from './CustomWashSetup'
+import { KioskShutdown } from './KioskShutdown'
 import { useLiveDashboard } from './hooks/useLiveDashboard'
 import { cycleReadingTargets, matchesWashReview, parseWeightDraft, planWashReview, requestJson, simulationPath, startUnavailable } from './simulationApi'
 import type {
@@ -449,8 +450,11 @@ function App() {
     <div className="app-shell">
       <header className="app-header">
         <div><h1>SMART WASH <span>PRO</span></h1><p>VISION FLT-90</p></div>
-        <div className="status-stack"><span className="simulation-badge">SIMULATION MODE</span>
-          <span className="mode-indicator" data-status={live.connection}><span className="status-dot" />{connection}</span>
+        <div className="header-controls">
+          <div className="status-stack"><span className="simulation-badge">SIMULATION MODE</span>
+            <span className="mode-indicator" data-status={live.connection}><span className="status-dot" />{connection}</span>
+          </div>
+          <KioskShutdown online={live.connection === 'online'} />
         </div>
       </header>
       <main className="main-screen">
