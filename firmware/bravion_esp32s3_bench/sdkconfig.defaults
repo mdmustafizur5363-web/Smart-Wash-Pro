@@ -1,0 +1,17 @@
+# BRAVION ESP32-S3 bench foundation - conservative defaults until the module variant is confirmed.
+CONFIG_IDF_TARGET="esp32s3"
+
+# Do not assume N8R8: build for the smallest supported flash and leave PSRAM disabled.
+CONFIG_ESPTOOLPY_FLASHSIZE_2MB=y
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+# CONFIG_SPIRAM is not set
+
+# One factory app with the ESP-IDF default NVS and PHY data partitions.
+CONFIG_PARTITION_TABLE_SINGLE_APP=y
+
+# Console on UART0 through the CP2102N "UART" connector.
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_ESP_CONSOLE_UART_BAUDRATE=115200
+
+CONFIG_LOG_DEFAULT_LEVEL_INFO=y
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y

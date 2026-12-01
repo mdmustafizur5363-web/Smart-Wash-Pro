@@ -432,3 +432,114 @@ an agreed ESP32 and sensor bench test checklist, and explicit owner approval.
 Preserve original factory safety mechanisms.
 No physical washing machine actuator control
 without separate engineering verification and approval.
+
+## Phase 03.1 - A2 build-only acceptance
+
+On 2026-11-30, the ESP32-S3 smoke and N8R8 firmware builds passed with native exit codes `0`. Offline image inspection, partition parsing, SHA-256 and ELF checks passed for both profiles. The bench firmware reports physical flash capacity separately from the image setting. A3 is ready for supervised Windows USB enumeration and A4 remains subject to separate owner approval. See the [A2 build record](PHASE_03_1_CHECKPOINT_A2.md) and the [A3 and A4 runbook](PHASE_03_1_CHECKPOINT_A3_A4.md).
+
+## Phase 03.1 - A3 Windows USB enumeration
+
+On 2026-11-30, the owner attached the ESP32-S3 board through its UART connector. Windows initially reported Code `28` for the CP2102N bridge `10c4:ea60`. The owner installed the signed Silicon Labs VCP driver `11.6.0.420` as `oem69.inf`. A3 then passed with the same bridge on `COM6`, status `OK`, problem code `0`, and an unchanged `COM1`. The installed package matched the verified files, and all eight accepted A2 firmware sizes and SHA-256 digests matched. A4 awaits separate owner approval. See the [A3 and A4 runbook](PHASE_03_1_CHECKPOINT_A3_A4.md).
+
+## Phase 03.1 - A4 non-writing chip identification
+
+On 2026-11-30, the approved ROM-only chip ID, flash ID and selected eFuse summary each exited 0 on COM6, with an RTS hard reset reported after each. A4 passed. The board reported ESP32-S3 QFN56 revision v0.2, 8 MiB Quad SPI flash and 8 MiB AP_3v3 PSRAM capability metadata, consistent with the ESP32-S3-WROOM-1-N8R8 marking. Secure Boot, Flash Encryption and Secure Download were disabled. All eight A2 artifact hashes matched before and after. Runtime PSRAM testing and the first write await separate approval. See the [A4 results](PHASE_03_1_CHECKPOINT_A3_A4.md) and [first flash procedure](PHASE_03_1_FIRST_FIRMWARE_FLASH.md).
+
+## Phase 03.1 - First N8R8 bench flash and runtime acceptance
+
+On 2026-11-30, the owner confirmed UART-only isolation and approved the first flash. The full 8,388,608-byte original flash was acquired ROM-only and matched the chip digest. The private local and new J: copies matched SHA-256 before writing and after runtime acceptance. The three accepted N8R8 regions were programmed once at 115200 baud and independently verified. One normal boot reported ESP32-S3 v0.2, 8 MiB physical flash, and 8 MiB Octal PSRAM at 40 MHz. The startup SRAM memory test and 12 consecutive five-second heartbeats passed with no faults in the observed window. All eight A2 artifact hashes matched. See the [first flash and runtime acceptance record](PHASE_03_1_FIRST_FIRMWARE_FLASH.md).
+
+## Phase 03.1 - Owner acceptance and release preservation
+
+The owner accepted BRAVION 0.1.0-bench on ESP32-S3 revision v0.2. Physical flash was 8,388,608 bytes. Octal PSRAM initialized at 40 MHz with 8,388,608 bytes and passed the ESP-IDF startup SRAM test. Region verification was 3/3, accepted artifact integrity 8/8, and the 56.17-second capture observed 12 consecutive version-1 heartbeats, sequences 0–11 at 4,999–5,000 ms, with no unexpected reset or panic. Both private original-flash copies still match the recorded SHA-256. The 23-payload release ZIP was verified locally and on J:. See the [release record](PHASE_03_1_FIRST_FIRMWARE_FLASH.md#preserved-firmware-release).
+
+## Phase 03.2 - UART bench preparation
+
+The Windows screen found no serial monitor or flashing task. The read-only Pi baseline found no attached CP2102N, an available cp210x module, dialout membership, no competing serial tool, and healthy production services in simulation mode with hardware disconnected. The standalone UART reader and preflight script were staged outside the production worktree. Fourteen offline tests passed on Windows and on the Pi. The Pi UART remained unopened. The Pi and GitHub main commit is 46658c9, and the Windows workspace has no Git metadata. See the [UART acceptance plan](PHASE_03_2_UART_BENCH.md) and [source synchronization plan](PHASE_03_SOURCE_SYNC_PLAN.md).
+
+## Phase 03.2 - Pi post-connection USB acceptance
+
+On 2026-11-30, the owner transferred the isolated ESP32-S3 from Windows to the Pi. Read-only enumeration added one CP2102N 10c4:ea60 and removed no baseline entry. The kernel bound cp210x and assigned /dev/ttyUSB0 with mode 0660 and ownership root:dialout. The stable by-id link resolved correctly and admin had effective read and write permissions. A corrected fuser probe found no holder visible to admin, and the competing serial services were inactive or unavailable. Backend and kiosk remained healthy in simulation with hardware_connected=false. The staged reader and tests retained their hashes and all 14 tests passed again on the Pi and Windows. UART open remains gated by separate owner approval. See the [UART runbook](PHASE_03_2_UART_BENCH.md).
+
+## Phase 03.2 - Passive live UART acceptance
+
+On 2026-11-30, the approved isolated Pi reader opened the verified CP2102N by-id link read-only at 115200 8N1 with flow control disabled and exclusive access requested. The first 12 version-1 frames were sequences 133–144 at 5,000 ms device intervals. The full passive capture observed 96 consecutive frames with no unexpected reset, panic, brownout or watchdog signature. The reader and test hashes matched and 14/14 offline tests passed. The owner-assisted RESET hold and USB reconnect had no observed transition before the reader closed, so the live fault gates remain pending. The process exited cleanly, SQLite stayed connected, and latest daily, weekly and release backup payloads verified. Backend and kiosk remained active with mode=simulation and hardware_connected=false. See the [live UART record](PHASE_03_2_UART_BENCH.md#passive-live-uart-result).
+
+## Phase 03.2 - Controlled live fault observation
+
+The separate owner-approved capture verified the same bridge identity, kernel exclusive access, the staged file hashes and 14/14 offline tests. The configured stale timeout was 15 seconds. After the RESET/EN hold instruction, the capture showed continuous heartbeats and retained USB presence, with no observed stale or reset event. The 87-frame capture ended cleanly with live fault acceptance pending. RESET release and USB detach/reconnect instructions were held at the unfulfilled stale gate. Production services, SQLite, simulation status and existing backup payload checks passed. See the [controlled fault observation record](PHASE_03_2_UART_BENCH.md#controlled-live-fault-observation).
+
+## Phase 03.2 - Controlled live fault acceptance
+
+On 2026-11-30, the owner-assisted live UART test passed all four gates in a fresh isolated session. Holding RESET/EN caused a stale event at 15.017 s after the last frame while USB remained attached. RESET release produced a normal SPI flash boot, BRAVION 0.1.0-bench startup, sequence reset and automatic online recovery. The subsequent USB detach produced offline state, and reattaching the same bridge restored the exclusive read-only port and online state automatically. Both recoveries produced 12 consecutive version-1 frames. Staged file hashes and 14/14 offline tests passed. The reader closed with exit 0, and production health and published backup checks passed with simulation mode and hardware_connected=false. See the [controlled live fault acceptance record](PHASE_03_2_UART_BENCH.md#controlled-live-fault-acceptance).
+
+## Phase 03.2 - Final owner acceptance
+
+The owner accepted the 96-frame passive capture, 14/14 offline regression and 4/4 live fault checks. Observed stale latency was 15.017 s after the last frame, and restart recovery was 1.055 s after the ROM boot log. USB port reconnection took 0.511 s and heartbeat online recovery took 0.530 s after sysfs presence. Each recovery yielded 12 consecutive valid heartbeats. Production remained healthy, in simulation mode, with `hardware_connected=false`. See the [final UART acceptance documentation](PHASE_03_2_UART_BENCH.md).
+
+The Phase 03.2 ZIP and its unique J: copy each verified 22 payloads against the package manifest. Both earlier Phase 03.1 release copies and both private factory images retained their recorded hashes.
+
+## Phase 03.3 - Controlled upgrade preparation
+
+The Phase 03.3 v2 build-only checkpoint was owner accepted. Both copies of each prior release and the private factory images were reverified. The current v2 candidate matched all seven artifact and 13 source hashes. Windows and Pi passed all 31 offline tests. Read-only Pi and Windows transfer checks passed. The current v1 flash snapshot, controlled v2 write, Windows first boot and rollback procedures are prepared for separate execution approval. See the [upgrade runbook](PHASE_03_3_UPGRADE_PREPARATION.md).
+
+The separately connected Pi camera enumerated as CSI `imx708_wide` with the Sony IMX708 driver. Camera enumeration, USB coexistence and production health checks passed. A one-frame capture procedure is prepared for separate approval. See the [camera acceptance procedure](PI_CAMERA_BENCH_ACCEPTANCE.md).
+
+## Camera still and Phase 03.3 read-only transfer
+
+On 2026-12-01, the owner confirmed Camera Module 3 Wide retail label RBD-2956 from the packaging and PCB. The approved single 4608 × 2592 JPEG passed integrity checks and was copied privately to Windows. Metadata recorded autofocus idle and auto-exposure searching. Visual quality and convergence remain unverified. The capture process closed and backend and kiosk health checks passed. See the [camera bench record](PI_CAMERA_BENCH_ACCEPTANCE.md).
+
+The Pi serial reader was closed and the owner transferred the ESP32 through its UART Micro-USB cable. Windows read-only enumeration matched CP2102N 10c4:ea60 on COM6 with PnP OK, problem code 0 and the accepted signed driver. COM1 remained healthy. The Pi showed the expected USB removal and retained the CSI camera, kiosk and simulation-only production state. The accepted v2 hashes and both preserved rollback releases and factory image copies matched. The current firmware snapshot and upgrade write remain pending approval. See the [Windows transfer record](PHASE_03_3_UPGRADE_PREPARATION.md#read-only-windows-transfer-acceptance-2026-12-01).
+
+## Phase 03.3 - Upgrade stopped at v1 backup digest gate
+
+On 2026-12-01, the owner confirmed UART-only isolation. Flash ID and security matched A4, all three installed v1 regions verified, and a ROM-only read produced a private 8,388,608-byte snapshot with host SHA-256 `e1599f513164969b01bb63c8299cacb13fa37244935f9278db61591263a4055b`. A separate chip-side digest command exited 2 without recording a comparison. The session stopped before creating the J: snapshot copy, writing v2 or starting runtime capture. Preserve the local snapshot. The updated runbook records the likely baud transition issue and the separately authorized recovery gate. See the [upgrade stop record](PHASE_03_3_UPGRADE_PREPARATION.md#first-execution-stopped-at-independent-chip-digest).
+
+## Phase 03.3 - Read-only v1 rollback verification accepted
+
+The approved fresh ROM session at 115200 compared all 8,388,608 bytes of the existing snapshot by MD5, with a match and exit 0. The create-new private J: copy matched the preserved local SHA-256. One reset returned the board to normal `0.1.0-bench` and v1 sequence 0, and the serial session closed. The v2 write awaits separate approval. See the [resumed verification record](PHASE_03_3_UPGRADE_PREPARATION.md#resumed-read-only-backup-verification-passed).
+
+## Phase 03.3 - Windows v2 runtime acceptance
+
+The owner approved the isolated N8R8 upgrade and confirmed physical isolation again. Both rollback copies, both factory backups and seven v2 artifacts reverified before the write. The controlled ROM-only write and independent 3/3 region verification each exited 0. Normal boot started `0.2.0-bench`, with 8 MiB physical flash confirmed in ROM and 8 MiB Octal PSRAM initialized at 40 MHz with the startup memory test passing. The accepted decoder validated 12 consecutive CRC-correct protocol-2 frames, sequences 0–11, at 4,995–5,000 ms ESP32 intervals. Each disconnected sensor reported availability `N`. Capture recorded zero rejected frames or faults. COM6 closed, all seven artifact hashes matched again and production stayed healthy in simulation. See the [Windows v2 runtime acceptance](PHASE_03_3_UPGRADE_PREPARATION.md#windows-v2-runtime-acceptance).
+
+## Phase 03.3 - Windows release and Pi transfer readiness
+
+On 2026-12-01, the owner accepted the Windows v2 runtime checkpoint. The release ZIP and unique J: copy verified 43/43 payload checksums. Earlier releases, both original factory images and both full v1 rollback snapshots matched their recorded hashes.
+
+Windows COM6 closure, no visible competing process, the CP2102N baseline and seven accepted artifact hashes were rechecked. The Pi baseline found no CP210x bridge, ttyUSB node or active bench reader, with the CSI camera and simulation-only production healthy. The private Pi stage verified 19/19 checksums. All 31 offline tests, four shared golden vectors and synthetic bench-runner acceptance paths passed. The live observer and 100-frame and fault procedures are prepared. Read-only USB verification is pending owner transfer, and UART open requires separate approval. See the [Pi v2 acceptance runbook](PHASE_03_3_PI_V2_ACCEPTANCE.md).
+
+## Phase 03.3 - Pi v2 read-only post-connection acceptance
+
+The owner completed the UART cable transfer. Windows showed CP2102N removal and healthy COM1. The Pi added CP2102N 10c4:ea60 on bus port 1-2, bound cp210x and matched the expected stable by-id tag on /dev/ttyUSB0 with root:dialout 0660 permissions. No holder was visible to admin. All 19 staged checksums, 31 offline tests and four golden vectors passed again. The CSI camera and simulation-only production remained healthy with hardware_connected=false. UART stayed closed. See the [post-connection and live procedure](PHASE_03_3_PI_V2_ACCEPTANCE.md#verified-post-connection-results).
+
+## Phase 03.3 - Live Pi v2 telemetry acceptance
+
+On 2026-12-01, the unmodified staged runner passed all four live gates on the Pi in run 3. It held exclusive, read-only access at 115200 8N1 and wrote no UART bytes.
+
+| Gate | Result |
+|---|---|
+| Passive | At least 100 consecutive CRC-valid frames. Earlier runs added 300 and 100 more. |
+| RESET stale | Detected 15.03 s after the last frame, with USB present and current telemetry invalidated. |
+| Restart recovery | Normal ROM boot, new session at sequence 0. First valid frame 1.037 s after the ROM boot record, then 12 recovered frames. |
+| USB disconnect and reconnect | The reader went offline 200.5 ms before the sampled USB removal. The same tag returned. Port reopened 35.8 ms after USB presence, and the first valid frame arrived 272.5 ms after it, in a new session. 12 recovered frames followed. |
+
+Two runs ended before completing:
+
+- **Run 1** timed out before the USB step.
+- **Run 2** was stopped by the runner's phase guard after an operator quoting error.
+
+Both were retained as evidence. Both were retried without separate owner review. Future unexpected failures require review before any retry.
+
+After a clean Ctrl-C close:
+
+- 19/19 staged checksums, 31/31 offline tests and 4/4 golden vectors passed.
+- Production stayed healthy and simulation-only.
+- SQLite integrity passed with 7 sessions, 257 events and 2 custom-wash records.
+- The backups were healthy, and the camera still enumerated as `imx708_wide`.
+
+The owner accepted the result. Release `bravion-pi-v2-telemetry-phase03.3-20261201T190136Z` verified 59/59 payloads locally and on J:. See the [live acceptance results](PHASE_03_3_PI_V2_ACCEPTANCE.md#live-acceptance-results-2026-12-01-utc).
+
+## Phase 03.4 - HX711 and load-cell planning
+
+The bench plan has been prepared, and nothing is connected. See the [Phase 03.4 plan](PHASE_03_4_HX711_LOAD_CELL_PLAN.md).

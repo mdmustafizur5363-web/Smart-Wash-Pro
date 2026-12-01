@@ -1,0 +1,13 @@
+# BRAVION N8R8 overlay, layered after sdkconfig.defaults.
+# Module ESP32-S3-WROOM-1-N8R8 (visually identified): 8 MB Quad SPI flash, 8 MB Octal SPI PSRAM.
+# Electrical (flash-id / eFuse) and runtime confirmation are still pending.
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+
+# Octal PSRAM occupies GPIO35, GPIO36 and GPIO37; never assign them externally.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_40M=y
+CONFIG_SPIRAM_BOOT_INIT=y
+# Boot and report rather than abort if PSRAM is absent, so a mismatch is observable on the bench.
+CONFIG_SPIRAM_IGNORE_NOTFOUND=y
