@@ -25,6 +25,17 @@
 - [x] Touchscreen system shutdown feature: deployment, physical shutdown and boot recovery accepted (2026-11-30)
 - [ ] Owner review, final Git checkpoint and independent release backup refresh
 
+## Phase 03 Bench Gates
+
+- [x] Phase 03.1 isolated ESP32-S3 identification, build-only acceptance, private factory backup, first N8R8 flash, and first-boot acceptance. Owner reviewed the checkpoint and the verified release has a J: copy.
+- [x] Phase 03.2 pre-transfer Windows checks, Pi read-only baseline, isolated heartbeat reader, and 14 offline tests on Windows and Pi.
+- [x] Phase 03.2 owner-supervised USB transfer and post-attachment read-only enumeration.
+- [x] Phase 03.2 separately authorized passive UART capture at 115200, at least 12 consecutive heartbeats, clean closure and production health.
+- [x] Phase 03.2 live owner-assisted stale heartbeat, RESET/restart and USB disconnect/reconnect acceptance.
+- [x] Phase 03.2 final owner acceptance of the UART bench and production isolation.
+
+See the [Phase 03.1 release](PHASE_03_1_FIRST_FIRMWARE_FLASH.md#preserved-firmware-release), [Phase 03.2 UART bench](PHASE_03_2_UART_BENCH.md), and [source synchronization plan](PHASE_03_SOURCE_SYNC_PLAN.md).
+
 ## Maintenance Backlog (not started)
 
 - [ ] Raspberry Pi 5 RTC backup battery for reliable offline timekeeping
