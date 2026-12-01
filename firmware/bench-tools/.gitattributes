@@ -1,0 +1,5 @@
+pi_uart_heartbeat.py text eol=lf
+test_pi_uart_heartbeat.py text eol=lf
+telemetry_golden.txt text eol=lf
+pi_uart_preflight.sh text eol=lf
+run_telemetry_offline_tests.sh text eol=lf

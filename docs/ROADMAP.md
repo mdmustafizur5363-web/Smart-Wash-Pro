@@ -33,8 +33,12 @@
 - [x] Phase 03.2 separately authorized passive UART capture at 115200, at least 12 consecutive heartbeats, clean closure and production health.
 - [x] Phase 03.2 live owner-assisted stale heartbeat, RESET/restart and USB disconnect/reconnect acceptance.
 - [x] Phase 03.2 final owner acceptance of the UART bench and production isolation.
+- [x] Phase 03.3 owner-accepted Windows protocol v2, verified release on J:, and Pi offline staging.
+- [x] Phase 03.3 read-only Pi USB acceptance after owner transfer.
+- [x] Phase 03.3 separately authorized live Pi v2 passive, RESET stale, restart recovery and USB disconnect/reconnect acceptance (2026-12-01, run 3), with a verified release on J:.
+- [ ] Phase 03.4 HX711 and load-cell bench, planning only ([plan](PHASE_03_4_HX711_LOAD_CELL_PLAN.md)). Nothing is connected.
 
-See the [Phase 03.1 release](PHASE_03_1_FIRST_FIRMWARE_FLASH.md#preserved-firmware-release), [Phase 03.2 UART bench](PHASE_03_2_UART_BENCH.md), and [source synchronization plan](PHASE_03_SOURCE_SYNC_PLAN.md).
+See the [Phase 03.1 release](PHASE_03_1_FIRST_FIRMWARE_FLASH.md#preserved-firmware-release), [Phase 03.2 UART bench](PHASE_03_2_UART_BENCH.md), [Phase 03.3 v2 Pi acceptance](PHASE_03_3_PI_V2_ACCEPTANCE.md), and [source synchronization plan](PHASE_03_SOURCE_SYNC_PLAN.md).
 
 ## Maintenance Backlog (not started)
 
